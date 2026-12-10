@@ -1,0 +1,125 @@
+name: Build BloodBridge APK & Windows App
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'URL HTTPS của server Render (VD: https://bloodbridge-mis.onrender.com)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Configure Capacitor Server URL (if provided)
+        env:
+          INPUT_URL: ${{ inputs.server_url }}
+          VAR_URL: ${{ vars.SERVER_URL }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const url = (process.env.INPUT_URL || process.env.VAR_URL || "").trim();
+            if (url) {
+              const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+              cfg.server = { url, cleartext: url.startsWith("http://") };
+              fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+              console.log("Configured Capacitor server.url =", url);
+            } else {
+              console.log("No SERVER_URL set; bundling offline/local web assets.");
+            }
+          '
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Build Debug APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../BloodBridge-MIS.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BloodBridge-MIS-APK
+          path: BloodBridge-MIS.apk
+
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Package Windows App
+        run: npm run build:win
+
+      - name: Compress Windows Build
+        shell: pwsh
+        run: Compress-Archive -Path dist/BloodBridge-MIS-win32-x64 -DestinationPath BloodBridge-MIS-Windows.zip -Force
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BloodBridge-MIS-Windows
+          path: BloodBridge-MIS-Windows.zip
+
+  publish-release:
+    needs: [build-android-apk, build-windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v4
+        with:
+          name: BloodBridge-MIS-APK
+
+      - name: Download Windows ZIP
+        uses: actions/download-artifact@v4
+        with:
+          name: BloodBridge-MIS-Windows
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-build
+          name: BloodBridge MIS — Bản cài đặt mới nhất (APK & Windows)
+          body: |
+            Tải file cài đặt trực tiếp bên dưới:
+            - **Điện thoại Android:** `BloodBridge-MIS.apk`
+            - **Máy tính Windows:** `BloodBridge-MIS-Windows.zip` (giải nén và chạy `BloodBridge-MIS.exe`)
+          files: |
+            BloodBridge-MIS.apk
+            BloodBridge-MIS-Windows.zip
+          prerelease: false
+          make_latest: true

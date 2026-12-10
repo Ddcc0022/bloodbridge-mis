@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#dc2626" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="BloodBridge" />
+  <title>BloodBridge MIS — Điều phối &amp; Cảnh báo Nhóm máu Khẩn cấp</title>
+
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Sticky Topbar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="/icons/icon-192.png" alt="BloodBridge" class="brand-icon" />
+        <div>
+          <div class="brand-title">
+            BloodBridge <span class="badge badge-red">MIS</span>
+          </div>
+          <div class="brand-sub">Điều phối Nhóm máu Khẩn cấp theo Bán kính &amp; Chu kỳ 84 ngày</div>
+        </div>
+      </div>
+
+      <nav class="nav-pills" aria-label="Chuyển chế độ">
+        <button class="nav-pill active" data-tab="donor">📱 Người Hiến (App)</button>
+        <button class="nav-pill" data-tab="dispatch">🏥 Bệnh Viện (Điều Phối)</button>
+        <button class="nav-pill" data-tab="mis">📊 Quản Trị MIS &amp; BI</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span id="liveStatus" class="live-dot">Live</span>
+        <button id="btnOpenInstallModal" class="btn btn-primary btn-sm">📲 Tải về Điện thoại</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: DONOR MOBILE PWA VIEW -->
+    <section id="panel-donor" class="tab-panel active">
+      <div id="insecureWarning" class="notice-box notice-amber" style="display: none;">
+        <strong>Lưu ý bảo mật trình duyệt di động:</strong> Bạn đang truy cập qua địa chỉ HTTP mạng nội bộ (không phải HTTPS hoặc localhost). Trình duyệt điện thoại sẽ chặn GPS và Thông báo đẩy trừ khi mở bằng <strong>HTTPS</strong>. Bấm <strong>"📲 Tải về Điện thoại"</strong> để xem hướng dẫn bật link HTTPS trong 10 giây.
+      </div>
+
+      <div class="donor-layout">
+        <!-- Left Column: Donor Identity, 84-day Cycle, GPS & Web Push -->
+        <div>
+          <div class="card" style="margin-bottom: 14px;">
+            <div class="card-title">
+              <span>👤 Hồ sơ Người hiến hiện tại</span>
+              <button id="btnToggleRegister" class="btn btn-sm btn-soft-red">+ Đăng ký mới</button>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <select id="donorSelect" class="form-control"></select>
+            </div>
+
+            <!-- Collapsible New Donor Registration -->
+            <form id="registerForm" style="display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);">
+              <div class="form-row">
+                <div class="form-group">
+                  <label class="form-label">Họ và tên *</label>
+                  <input id="regName" class="form-control" placeholder="VD: Nguyễn Văn An" required />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Số điện thoại *</label>
+                  <input id="regPhone" class="form-control" placeholder="090xxxxxxx" required />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label class="form-label">Nhóm máu *</label>
+                  <select id="regBlood" class="form-control">
+                    <option value="O-">O-</option>
+                    <option value="O+" selected>O+</option>
+                    <option value="A-">A-</option>
+                    <option value="A+">A+</option>
+                    <option value="B-">B-</option>
+                    <option value="B+">B+</option>
+                    <option value="AB-">AB-</option>
+                    <option value="AB+">AB+</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Ngày hiến gần nhất (để trống nếu chưa hiến)</label>
+                  <input id="regLastDate" type="date" class="form-control" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label class="form-label">Quận / Khu vực</label>
+                  <input id="regDistrict" class="form-control" placeholder="VD: Quận 5" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Tọa độ GPS</label>
+                  <button type="button" id="btnRegGps" class="btn btn-block">📍 Lấy GPS hiện tại</button>
+                </div>
+              </div>
+              <input type="hidden" id="regLat" />
+              <input type="hidden" id="regLng" />
+              <div id="regGpsText" class="brand-sub" style="margin-bottom: 10px;">Chưa gắn tọa độ (mặc định dùng tọa độ trung tâm Q.5 nếu bỏ trống).</div>
+              <div style="display: flex; gap: 8px;">
+                <button type="submit" class="btn btn-primary" style="flex: 1;">Lưu &amp; Chọn hồ sơ này</button>
+                <button type="button" id="btnCancelRegister" class="btn">Hủy</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Digital Donor Card -->
+          <div id="donorHeroCard" class="donor-hero"></div>
+
+          <!-- GPS & Web Push Controls -->
+          <div class="card">
+            <h2 class="card-title">📡 Định vị GPS &amp; Thông báo Khẩn cấp</h2>
+
+            <div class="form-group">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <span class="form-label" style="margin: 0;">Vị trí hiện tại của thiết bị</span>
+                <span id="gpsAccuracyBadge" class="badge badge-gray">Chưa định vị</span>
+              </div>
+              <div id="gpsCoordsDisplay" style="font-size: 0.86rem; font-weight: 600; margin-bottom: 8px;">—</div>
+              <button id="btnUpdateGps" class="btn btn-blue btn-block" style="margin-bottom: 8px;">
+                📍 Cập nhật Vị trí GPS Thực tế
+              </button>
+
+              <div style="display: flex; gap: 6px;">
+                <select id="simLocationSelect" class="form-control" style="font-size: 0.82rem;">
+                  <option value="">-- Hoặc giả lập di chuyển vị trí (Demo) --</option>
+                  <option value="10.7580,106.6645,Quận 5">Gần BV Truyền máu / Chợ Rẫy (0.2 km)</option>
+                  <option value="10.7715,106.6660,Quận 10">Gần BV 115 / Sư Vạn Hạnh (1.7 km)</option>
+                  <option value="10.7795,106.6950,Quận 1">Trung tâm Quận 1 (4.3 km)</option>
+                  <option value="10.8020,106.7130,Bình Thạnh">Ngã tư Hàng Xanh (7.4 km — Ngoài 5 km)</option>
+                  <option value="10.8490,106.7720,TP. Thủ Đức">Ngã tư Thủ Đức (15.6 km — Ngoài 10 km)</option>
+                </select>
+                <button id="btnApplySimLocation" class="btn btn-sm">Áp dụng</button>
+              </div>
+            </div>
+
+            <hr style="border: 0; border-top: 1px solid var(--border); margin: 14px 0;" />
+
+            <div class="form-group" style="margin-bottom: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                <span class="form-label" style="margin: 0;">Kênh Thông báo Đẩy (Web Push)</span>
+                <span id="pushStatusBadge" class="badge badge-gray">Chưa kích hoạt</span>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <button id="btnEnablePush" class="btn btn-emerald">🔔 Bật Thông báo</button>
+                <button id="btnTestPush" class="btn">🧪 Gửi tin thử</button>
+              </div>
+              <p class="brand-sub" style="margin: 8px 0 0;">
+                Khi bật thông báo &amp; cài PWA, điện thoại sẽ nhận cảnh báo màn hình khóa ngay cả khi đóng trình duyệt.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Emergency Inbox & Nearby Hospitals -->
+        <div>
+          <div class="card" style="margin-bottom: 16px;">
+            <div class="card-title">
+              <span>🚨 Tín hiệu Cầu cứu Máu Khẩn cấp</span>
+              <span id="inboxCountBadge" class="badge badge-red">0 tín hiệu</span>
+            </div>
+            <div id="donorInboxList"></div>
+          </div>
+
+          <div class="card">
+            <h2 class="card-title">🏥 Bệnh viện Tiếp nhận Hiến máu gần bạn</h2>
+            <div id="nearbyHospitalsList" class="table-wrap"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: HOSPITAL DISPATCH & RADAR MAP -->
+    <section id="panel-dispatch" class="tab-panel">
+      <div class="dispatch-layout">
+        <!-- Left: Create Emergency Alert Form + Live DSS Preview -->
+        <div class="card">
+          <h2 class="card-title">
+            <span>🚑 Phát Tín Hiệu Cầu Cứu Máu</span>
+            <span class="badge badge-blue">DSS Tự Động</span>
+          </h2>
+
+          <form id="alertForm">
+            <div class="form-group">
+              <label class="form-label">Cơ sở Y tế phát tín hiệu</label>
+              <select id="alertHospitalSelect" class="form-control"></select>
+            </div>
+
+            <div class="form-group" style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+              <label style="font-size: 0.82rem; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                <input type="checkbox" id="useCustomOrigin" />
+                Chấm điểm cấp cứu tùy chỉnh trên bản đồ
+              </label>
+              <button type="button" id="btnUseMyGpsAsOrigin" class="btn btn-sm">📍 Đặt tại GPS tôi</button>
+            </div>
+            <div id="customOriginLabel" class="brand-sub" style="display: none; margin-bottom: 10px; color: var(--blue); font-weight: 600;"></div>
+
+            <div class="form-group">
+              <label class="form-label">Nhóm máu cần gấp</label>
+              <div id="alertBloodGrid" class="blood-grid"></div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">Chế phẩm máu</label>
+                <select id="alertComponent" class="form-control">
+                  <option value="whole_blood">Hồng cầu / Máu toàn phần</option>
+                  <option value="platelet">Tiểu cầu (Platelet)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Chế độ khớp nhóm máu</label>
+                <select id="alertMatchMode" class="form-control">
+                  <option value="exact">Đúng nhóm máu (Exact)</option>
+                  <option value="compatible">Tương thích truyền máu</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">Số đơn vị cần</label>
+                <input id="alertUnits" type="number" min="1" max="50" value="2" class="form-control" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Mức độ khẩn cấp</label>
+                <select id="alertUrgency" class="form-control">
+                  <option value="CRITICAL">KHẨN CẤP (Cấp cứu)</option>
+                  <option value="HIGH">CAO (Trong ngày)</option>
+                  <option value="NORMAL">CHỦ ĐỘNG (Dự phòng)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <label class="form-label" style="margin: 0;">Bán kính tìm kiếm: <strong id="radiusValLabel" style="color: var(--primary);">5 km</strong></label>
+                <div style="display: flex; gap: 4px;">
+                  <button type="button" class="btn btn-sm radius-preset" data-km="5">5 km</button>
+                  <button type="button" class="btn btn-sm radius-preset" data-km="10">10 km</button>
+                  <button type="button" class="btn btn-sm radius-preset" data-km="15">15 km</button>
+                </div>
+              </div>
+              <input id="alertRadius" type="range" min="1" max="20" step="0.5" value="5" style="width: 100%; accent-color: var(--primary);" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Ghi chú ca bệnh / Nơi tiếp nhận</label>
+              <input id="alertNote" class="form-control" placeholder="VD: Phòng Cấp cứu A1 - Cần gấp trước 15h" />
+            </div>
+
+            <!-- Live DSS Preview -->
+            <div id="dssPreviewBox" class="notice-box notice-blue">
+              Đang tính toán ứng viên phù hợp...
+            </div>
+
+            <button type="submit" id="btnSendAlert" class="btn btn-primary btn-block" style="padding: 12px; font-size: 0.95rem;">
+              🚨 PHÁT TÍN HIỆU KHẨN &amp; GỬI THÔNG BÁO
+            </button>
+          </form>
+        </div>
+
+        <!-- Right: Radar Map + Alert Dispatch Audit -->
+        <div>
+          <div class="card" style="margin-bottom: 16px;">
+            <div class="card-title">
+              <span>🗺️ Bản đồ Radar Điều phối theo Bán kính</span>
+              <span id="mapSummaryBadge" class="badge badge-gray">Sẵn sàng</span>
+            </div>
+            <div id="radarMap"></div>
+            <div class="map-legend">
+              <span class="legend-item"><span class="dot" style="background:#dc2626;"></span> Bệnh viện tâm</span>
+              <span class="legend-item"><span class="dot" style="background:#059669;"></span> Đủ điều kiện &amp; Khớp</span>
+              <span class="legend-item"><span class="dot" style="background:#f59e0b;"></span> Đang hồi phục (&lt; 84 ngày)</span>
+              <span class="legend-item"><span class="dot" style="background:#64748b;"></span> Ngoài bán kính / Khác nhóm</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>📋 Phễu Lọc &amp; Trạng thái Điều phối Ca Khẩn cấp</span>
+              <select id="alertDetailSelect" class="form-control" style="max-width: 320px; padding: 6px 10px; font-size: 0.82rem;"></select>
+            </div>
+            <div id="selectedAlertDetail"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: MIS ANALYTICS & DATABASE -->
+    <section id="panel-mis" class="tab-panel">
+      <div id="misKpis" class="kpi-grid"></div>
+
+      <div class="grid-2" style="margin-bottom: 16px;">
+        <div class="card">
+          <h2 class="card-title">🩸 Phân bố Nhóm máu &amp; Trạng thái Chu kỳ 84 ngày</h2>
+          <div id="bloodChart"></div>
+          <div class="map-legend" style="margin-top: 10px;">
+            <span class="legend-item"><span class="dot" style="background: var(--emerald);"></span> Đủ điều kiện (≥ 84 ngày)</span>
+            <span class="legend-item"><span class="dot" style="background: #f59e0b;"></span> Đang hồi phục (&lt; 84 ngày)</span>
+            <span class="legend-item"><span class="dot" style="background: #94a3b8;"></span> Tạm nghỉ</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">📍 Mật độ Người hiến theo Quận &amp; Nhật ký Hiến máu</h2>
+          <div id="districtChart" style="margin-bottom: 14px;"></div>
+          <h3 style="font-size: 0.88rem; margin: 12px 0 8px;">Lịch sử Hiến máu Gần nhất (Tự động reset 84 ngày)</h3>
+          <div id="donationLogsList" style="font-size: 0.82rem;"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="card-title" style="flex-wrap: wrap;">
+          <span>🗄️ Cơ sở dữ liệu Hồ sơ Người hiến (Master DB)</span>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <a href="/api/export/donors.csv" class="btn btn-sm">⬇️ Xuất CSV Người hiến</a>
+            <a href="/api/export/alerts.csv" class="btn btn-sm">⬇️ Xuất CSV Cảnh báo</a>
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+          <input id="dbSearchInput" class="form-control" style="max-width: 240px;" placeholder="Tìm tên, SĐT, quận..." />
+          <select id="dbBloodFilter" class="form-control" style="max-width: 150px;">
+            <option value="">Tất cả nhóm máu</option>
+            <option value="O-">O-</option>
+            <option value="O+">O+</option>
+            <option value="A-">A-</option>
+            <option value="A+">A+</option>
+            <option value="B-">B-</option>
+            <option value="B+">B+</option>
+            <option value="AB-">AB-</option>
+            <option value="AB+">AB+</option>
+          </select>
+          <select id="dbEligFilter" class="form-control" style="max-width: 200px;">
+            <option value="">Tất cả trạng thái</option>
+            <option value="eligible">Đủ điều kiện (≥ 84 ngày)</option>
+            <option value="cooldown">Đang hồi phục (&lt; 84 ngày)</option>
+            <option value="unavailable">Đang tạm nghỉ</option>
+          </select>
+        </div>
+
+        <div id="donorDbTable" class="table-wrap"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">📐 Tài liệu Hệ thống Thông tin Quản lý (Phục vụ Bảo vệ Đồ án)</h2>
+        <div class="grid-2" style="font-size: 0.85rem;">
+          <div>
+            <strong>1. Mô hình Dữ liệu Quan hệ (7 Bảng SQLite):</strong>
+            <ul style="margin: 6px 0 0; padding-left: 18px; color: var(--text-muted);">
+              <li><code>hospitals</code>: Tọa độ định danh cơ sở y tế (lat, lng, hotline).</li>
+              <li><code>donors</code>: Nhóm máu, ngày hiến gần nhất, vị trí GPS, trạng thái sẵn sàng.</li>
+              <li><code>push_subscriptions</code>: Token Web Push (VAPID) từng thiết bị điện thoại/PC.</li>
+              <li><code>alerts</code>: Yêu cầu máu khẩn cấp + số liệu phễu DSS 4 tầng.</li>
+              <li><code>alert_dispatches</code>: Nhật ký từng người nhận, khoảng cách km, trạng thái phản hồi.</li>
+              <li><code>donation_logs</code>: Sổ cái ca hiến thành công, tự động cập nhật chu kỳ 84 ngày.</li>
+              <li><code>settings</code>: Lưu khóa bảo mật VAPID &amp; tham số nghiệp vụ.</li>
+            </ul>
+          </div>
+          <div>
+            <strong>2. Công thức &amp; Quy tắc Quyết định (DSS Rules):</strong>
+            <ul style="margin: 6px 0 0; padding-left: 18px; color: var(--text-muted);">
+              <li><strong>Định vị bán kính (Haversine):</strong> <code>d = 2R × arcsin(√(sin²(Δφ/2) + cos φ₁·cos φ₂·sin²(Δλ/2)))</code> với <code>R = 6371 km</code>.</li>
+              <li><strong>Chu kỳ an toàn 84 ngày:</strong> Chỉ xét người hiến có <code>(Ngày hiện tại - Ngày hiến gần nhất) ≥ 84</code> (hoặc chưa từng hiến).</li>
+              <li><strong>Chống làm phiền (Anti-Spam):</strong> Lọc tuần tự 4 tầng: Nhóm máu → Trạng thái → 84 ngày → Bán kính 5–10 km trước khi phát Web Push.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-nav" aria-label="Menu di động">
+    <button class="mobile-nav-btn active" data-tab="donor">
+      <span>📱</span><span>Người hiến</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="dispatch">
+      <span>🏥</span><span>Điều phối</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="mis">
+      <span>📊</span><span>Quản trị MIS</span>
+    </button>
+  </nav>
+
+  <!-- Install on Phone / PWA Modal -->
+  <div id="installModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-title">
+        <span>📲 Tải &amp; Cài BloodBridge lên Điện thoại</span>
+        <button id="btnCloseInstallModal" class="btn btn-sm">✕ Đóng</button>
+      </div>
+
+      <div id="pwaInstallBanner" class="notice-box notice-green">
+        <strong>Cài đặt trực tiếp thành App (PWA):</strong> Trình duyệt hỗ trợ cài BloodBridge ra màn hình chính như một ứng dụng độc lập.
+        <div style="margin-top: 8px;">
+          <button id="btnTriggerPwaInstall" class="btn btn-emerald btn-sm">⬇️ Cài đặt Ứng dụng ngay</button>
+        </div>
+      </div>
+
+      <div id="tunnelBox" class="notice-box notice-blue" style="margin-bottom: 12px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <div>
+            <strong>🌐 Kết nối Điện thoại từ xa (HTTPS):</strong>
+            <div id="tunnelStatusText" class="brand-sub">Bấm nút bên cạnh để tạo link HTTPS miễn phí cho GPS &amp; Push trên ĐT.</div>
+          </div>
+          <button id="btnStartTunnel" class="btn btn-blue btn-sm">⚡ Bật Link HTTPS</button>
+        </div>
+      </div>
+
+      <div style="text-align: center; margin: 14px 0;">
+        <img id="qrImage" src="" alt="QR Code truy cập BloodBridge" style="width: 190px; height: 190px; border: 1px solid var(--border); border-radius: 12px; padding: 6px; background: #fff;" />
+        <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 6px;">Quét mã QR bằng Camera điện thoại để mở &amp; cài app</div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Đường dẫn QR (Dán link HTTPS tunnel nếu dùng định vị/Push trên ĐT):</label>
+        <div style="display: flex; gap: 6px;">
+          <input id="qrUrlInput" class="form-control" placeholder="https://..." />
+          <button id="btnRefreshQr" class="btn btn-sm">Tạo QR</button>
+        </div>
+      </div>
+
+      <div class="notice-box notice-blue" style="font-size: 0.8rem;">
+        <strong>Cách mở GPS thật &amp; Thông báo trên Điện thoại:</strong>
+        <ol style="margin: 6px 0 0; padding-left: 18px;">
+          <li>Chạy file <code>start-mobile-https.bat</code> trong thư mục dự án để lấy link <code>https://...</code> miễn phí (hoặc deploy lên Render/Railway).</li>
+          <li>Dán link <code>https://...</code> vào ô trên rồi dùng điện thoại quét QR.</li>
+          <li><strong>Android (Chrome):</strong> Bấm menu <code>⋮</code> → <em>"Cài đặt ứng dụng"</em>.</li>
+          <li><strong>iPhone (Safari iOS 16.4+):</strong> Bấm nút <em>Chia sẻ (Share)</em> → <em>"Thêm vào Màn hình chính"</em>, sau đó mở app từ màn hình chính để bật Push Notification &amp; GPS!</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack"></div>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

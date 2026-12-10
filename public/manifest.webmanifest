@@ -1,0 +1,26 @@
+{
+  "name": "BloodBridge — Điều Phối Máu Khẩn Cấp",
+  "short_name": "BloodBridge",
+  "description": "Hệ thống Điều phối & Cảnh báo Nhóm máu Khẩn cấp theo Bán kính (MIS + GPS + Push)",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#dc2626",
+  "background_color": "#f8fafc",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

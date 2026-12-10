@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BloodBridge</string>
+    <string name="title_activity_main">BloodBridge</string>
+    <string name="package_name">com.bloodbridge.mis</string>
+    <string name="custom_url_scheme">com.bloodbridge.mis</string>
+</resources>

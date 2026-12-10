@@ -1,0 +1,8 @@
+{
+  "appId": "com.bloodbridge.mis",
+  "appName": "BloodBridge",
+  "webDir": "public",
+  "android": {
+    "allowMixedContent": true
+  }
+}

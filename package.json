@@ -1,0 +1,36 @@
+{
+  "name": "bloodbridge-mis",
+  "version": "1.0.0",
+  "description": "BloodBridge MIS - Hệ thống Điều phối & Cảnh báo Nhóm máu Khẩn cấp theo Bán kính",
+  "main": "electron-main.js",
+  "scripts": {
+    "start": "node server.js",
+    "desktop": "electron .",
+    "build:win": "electron-packager . BloodBridge-MIS --platform=win32 --arch=x64 --out=dist --overwrite --ignore=\"^/(dist|tests|data|\\.git)\"",
+    "test": "node tests/verify.js"
+  },
+  "keywords": [
+    "bloodbridge",
+    "mis",
+    "pwa",
+    "geolocation",
+    "web-push",
+    "healthcare"
+  ],
+  "author": "BloodBridge MIS Team",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "express": "^5.2.1",
+    "leaflet": "^1.9.4",
+    "qrcode": "^1.5.4",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.1",
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.7.0"
+  }
+}
