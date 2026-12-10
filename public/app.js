@@ -10,6 +10,7 @@ const state = {
   bootstrap: null,
   analytics: null,
   selectedAlertId: null,
+  selectedProvince: 'TP. Hồ Chí Minh',
   selectedBloodType: 'O-',
   customOrigin: { enabled: false, lat: null, lng: null },
   preview: null,
@@ -283,7 +284,17 @@ function renderDonorProfileForm() {
 function renderDonorHospitalsMobile() {
   const donor = state.donor;
   const container = document.getElementById('nearbyHospitalsList');
+  const filterSelect = document.getElementById('donorHospitalProvinceFilter');
+  const provinces = [...new Set(state.hospitals.map((h) => h.province).filter(Boolean))];
+  const currentFilter = filterSelect.value;
+
+  filterSelect.innerHTML = [
+    '<option value="">Tất cả Tỉnh / Thành phố (gần nhất)</option>',
+    ...provinces.map((p) => `<option value="${esc(p)}" ${p === currentFilter ? 'selected' : ''}>${esc(p)}</option>`)
+  ].join('');
+
   const hospitals = state.hospitals
+    .filter((h) => !currentFilter || h.province === currentFilter)
     .map((h) => ({ ...h, dist: haversineKm(donor.lat, donor.lng, h.lat, h.lng) }))
     .sort((a, b) => (a.dist ?? 999) - (b.dist ?? 999));
 
@@ -298,11 +309,11 @@ function renderDonorHospitalsMobile() {
             : `<span class="badge badge-blue">📍 ${h.dist} km</span>`;
       return `
         <div class="hospital-mobile-card">
-          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 6px;">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 4px;">
             <strong style="font-size: 0.96rem;">${esc(h.name)}</strong>
             ${distBadge}
           </div>
-          <div class="brand-sub" style="margin-bottom: 10px;">${esc(h.address)}</div>
+          <div class="brand-sub" style="margin-bottom: 10px;">${esc(h.province || '')} • ${esc(h.address)}</div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
             <a href="tel:${esc(h.hotline.replace(/\s+/g, ''))}" class="btn btn-sm">📞 ${esc(h.hotline)}</a>
             <a href="${gmapUrl}" target="_blank" rel="noopener" class="btn btn-blue btn-sm">🗺️ Chỉ đường</a>
@@ -571,14 +582,37 @@ function renderBloodButtons() {
 }
 
 function renderHospitalSelect() {
-  const select = document.getElementById('alertHospitalSelect');
+  const provSelect = document.getElementById('alertProvinceSelect');
+  const hospSelect = document.getElementById('alertHospitalSelect');
   const hospitals = state.bootstrap?.hospitals || [];
-  const currentVal = select.value;
-  select.innerHTML = hospitals
-    .map((h) => `<option value="${h.id}">${esc(h.name)} (${esc(h.district)})</option>`)
+  const provinces = state.bootstrap?.provinces || [...new Set(hospitals.map((h) => h.province).filter(Boolean))];
+
+  if (state.selectedProvince && state.selectedProvince !== 'ALL' && !provinces.includes(state.selectedProvince)) {
+    state.selectedProvince = provinces[0] || 'ALL';
+  }
+
+  provSelect.innerHTML = [
+    `<option value="ALL" ${state.selectedProvince === 'ALL' ? 'selected' : ''}>Tất cả Tỉnh / Thành phố (${hospitals.length} BV)</option>`,
+    ...provinces.map((p) => {
+      const count = hospitals.filter((h) => h.province === p).length;
+      return `<option value="${esc(p)}" ${state.selectedProvince === p ? 'selected' : ''}>${esc(p)} (${count} BV)</option>`;
+    })
+  ].join('');
+
+  const filteredHospitals =
+    state.selectedProvince === 'ALL'
+      ? hospitals
+      : hospitals.filter((h) => h.province === state.selectedProvince);
+
+  const currentVal = hospSelect.value;
+  hospSelect.innerHTML = filteredHospitals
+    .map((h) => `<option value="${h.id}">${esc(h.name)} (${esc(h.district)}${state.selectedProvince === 'ALL' ? ` - ${esc(h.province)}` : ''})</option>`)
     .join('');
-  if (currentVal && hospitals.some((h) => String(h.id) === currentVal)) {
-    select.value = currentVal;
+
+  if (currentVal && filteredHospitals.some((h) => String(h.id) === currentVal)) {
+    hospSelect.value = currentVal;
+  } else if (filteredHospitals.length > 0) {
+    hospSelect.value = String(filteredHospitals[0].id);
   }
   renderBloodButtons();
 }
@@ -650,6 +684,13 @@ function initOrUpdateMap() {
     state.mapLayers.donorLayer = L.layerGroup().addTo(state.map);
 
     state.map.on('click', (e) => {
+      const addBoxOpen = document.getElementById('addHospitalBox')?.style.display !== 'none';
+      if (addBoxOpen) {
+        document.getElementById('newHospLat').value = e.latlng.lat.toFixed(5);
+        document.getElementById('newHospLng').value = e.latlng.lng.toFixed(5);
+        showToast('Đã lấy tọa độ từ bản đồ cho Bệnh viện mới!');
+        return;
+      }
       if (!document.getElementById('useCustomOrigin').checked) return;
       state.customOrigin = { enabled: true, lat: e.latlng.lat, lng: e.latlng.lng };
       const label = document.getElementById('customOriginLabel');
@@ -1082,6 +1123,7 @@ async function init() {
   document.querySelectorAll('.donor-bottom-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchDonorSubTab(btn.dataset.donorSub));
   });
+  document.getElementById('donorHospitalProvinceFilter').addEventListener('change', renderDonorHospitalsMobile);
   document.getElementById('btnUpdateGps').addEventListener('click', handleUpdateDonorGps);
   document.getElementById('btnEnablePush').addEventListener('click', handleEnablePush);
   document.getElementById('btnTestPush').addEventListener('click', handleTestPush);
@@ -1116,6 +1158,53 @@ async function init() {
   // Admin Nav & Dispatch bindings
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
+  });
+  document.getElementById('alertProvinceSelect').addEventListener('change', (e) => {
+    state.selectedProvince = e.target.value;
+    renderHospitalSelect();
+    if (document.getElementById('useCustomOrigin').checked) {
+      document.getElementById('useCustomOrigin').checked = false;
+      state.customOrigin.enabled = false;
+      document.getElementById('customOriginLabel').style.display = 'none';
+    }
+    refreshPreview();
+  });
+  document.getElementById('btnToggleAddHospital').addEventListener('click', () => {
+    const box = document.getElementById('addHospitalBox');
+    const isHidden = box.style.display === 'none';
+    box.style.display = isHidden ? 'block' : 'none';
+    if (isHidden && state.selectedProvince !== 'ALL') {
+      document.getElementById('newHospProvince').value = state.selectedProvince;
+    }
+  });
+  document.getElementById('btnCancelNewHospital').addEventListener('click', () => {
+    document.getElementById('addHospitalBox').style.display = 'none';
+  });
+  document.getElementById('btnSaveNewHospital').addEventListener('click', async () => {
+    const province = document.getElementById('newHospProvince').value.trim();
+    const district = document.getElementById('newHospDistrict').value.trim();
+    const name = document.getElementById('newHospName').value.trim();
+    const lat = document.getElementById('newHospLat').value.trim();
+    const lng = document.getElementById('newHospLng').value.trim();
+    if (!province || !name || !lat || !lng) {
+      showToast('Vui lòng nhập Tỉnh/Thành, Tên Bệnh viện và Tọa độ (hoặc click lên bản đồ).');
+      return;
+    }
+    try {
+      const res = await api('/api/hospitals', {
+        method: 'POST',
+        body: JSON.stringify({ province, district, name, lat: Number(lat), lng: Number(lng) })
+      });
+      state.selectedProvince = res.hospital.province;
+      document.getElementById('addHospitalBox').style.display = 'none';
+      document.getElementById('newHospName').value = '';
+      await refreshAdminBootstrap();
+      document.getElementById('alertHospitalSelect').value = String(res.hospital.id);
+      await refreshPreview();
+      showToast(`Đã thêm ${res.hospital.name} (${res.hospital.province})!`);
+    } catch (err) {
+      showToast(err.message);
+    }
   });
   ['alertHospitalSelect', 'alertComponent', 'alertMatchMode', 'alertRadius'].forEach((id) => {
     document.getElementById(id).addEventListener('input', refreshPreview);

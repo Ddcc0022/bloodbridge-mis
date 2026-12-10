@@ -201,7 +201,14 @@
 
     <!-- Donor Sub-tab 3: Bệnh viện gần bạn (Portrait Vertical Cards) -->
     <div id="donor-sub-hospitals" class="donor-subpanel">
-      <h2 style="margin: 0 0 10px; font-size: 1.05rem;">🏥 Bệnh viện Tiếp nhận gần bạn</h2>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px;">
+        <h2 style="margin: 0; font-size: 1.05rem;">🏥 Bệnh viện gần bạn</h2>
+      </div>
+      <div class="form-group" style="margin-bottom: 10px;">
+        <select id="donorHospitalProvinceFilter" class="form-control">
+          <option value="">Tất cả Tỉnh / Thành phố (gần nhất)</option>
+        </select>
+      </div>
       <div id="nearbyHospitalsList"></div>
     </div>
 
@@ -290,8 +297,48 @@
 
           <form id="alertForm">
             <div class="form-group">
-              <label class="form-label">Cơ sở Y tế phát tín hiệu</label>
+              <label class="form-label">1. Chọn Vùng (Tỉnh / Thành phố)</label>
+              <select id="alertProvinceSelect" class="form-control"></select>
+            </div>
+
+            <div class="form-group">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
+                <label class="form-label" style="margin: 0;">2. Chọn Bệnh viện tại khu vực đó</label>
+                <button type="button" id="btnToggleAddHospital" class="btn btn-sm btn-soft-red" style="padding: 2px 8px; font-size: 0.74rem;">+ Thêm BV</button>
+              </div>
               <select id="alertHospitalSelect" class="form-control"></select>
+            </div>
+
+            <div id="addHospitalBox" style="display: none; background: var(--surface-muted); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 12px;">
+              <div style="font-size: 0.82rem; font-weight: 700; margin-bottom: 8px;">➕ Thêm Bệnh viện / Điểm tiếp nhận mới</div>
+              <div class="form-row">
+                <div class="form-group" style="margin-bottom: 8px;">
+                  <label class="form-label">Tỉnh / Thành phố *</label>
+                  <input id="newHospProvince" class="form-control" placeholder="VD: Nghệ An" />
+                </div>
+                <div class="form-group" style="margin-bottom: 8px;">
+                  <label class="form-label">Quận / Huyện</label>
+                  <input id="newHospDistrict" class="form-control" placeholder="VD: TP. Vinh" />
+                </div>
+              </div>
+              <div class="form-group" style="margin-bottom: 8px;">
+                <label class="form-label">Tên Bệnh viện *</label>
+                <input id="newHospName" class="form-control" placeholder="VD: BV Hữu nghị Đa khoa Nghệ An" />
+              </div>
+              <div class="form-row">
+                <div class="form-group" style="margin-bottom: 8px;">
+                  <label class="form-label">Vĩ độ (Lat) *</label>
+                  <input id="newHospLat" type="number" step="any" class="form-control" placeholder="18.698" />
+                </div>
+                <div class="form-group" style="margin-bottom: 8px;">
+                  <label class="form-label">Kinh độ (Lng) *</label>
+                  <input id="newHospLng" type="number" step="any" class="form-control" placeholder="105.689" />
+                </div>
+              </div>
+              <div style="display: flex; gap: 6px;">
+                <button type="button" id="btnSaveNewHospital" class="btn btn-emerald btn-sm" style="flex: 1;">Lưu Bệnh viện</button>
+                <button type="button" id="btnCancelNewHospital" class="btn btn-sm">Hủy</button>
+              </div>
             </div>
 
             <div class="form-group" style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">

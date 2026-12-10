@@ -36,6 +36,7 @@ function initDb(dbPath = path.join(__dirname, '..', 'data', 'bloodbridge.db')) {
       name TEXT NOT NULL,
       address TEXT NOT NULL,
       district TEXT NOT NULL,
+      province TEXT NOT NULL DEFAULT 'TP. Hồ Chí Minh',
       lat REAL NOT NULL,
       lng REAL NOT NULL,
       hotline TEXT NOT NULL,
@@ -132,6 +133,11 @@ function initDb(dbPath = path.join(__dirname, '..', 'data', 'bloodbridge.db')) {
   `);
 
   // Safe migration for existing databases
+  const hospitalCols = db.prepare('PRAGMA table_info(hospitals)').all().map((c) => c.name);
+  if (!hospitalCols.includes('province')) {
+    db.exec("ALTER TABLE hospitals ADD COLUMN province TEXT NOT NULL DEFAULT 'TP. Hồ Chí Minh';");
+  }
+
   const donorCols = db.prepare('PRAGMA table_info(donors)').all().map((c) => c.name);
   if (!donorCols.includes('password_hash')) {
     db.exec('ALTER TABLE donors ADD COLUMN password_hash TEXT;');
@@ -176,35 +182,57 @@ function getVapidKeys(db) {
 }
 
 function seedDatabaseIfEmpty(db) {
-  const hospitalCount = db.prepare('SELECT COUNT(*) AS cnt FROM hospitals').get().cnt;
-  if (hospitalCount === 0) {
-    const insertHospital = db.prepare(`
-      INSERT INTO hospitals (code, name, address, district, lat, lng, hotline, verified)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-    `);
-    const hospitals = [
-      ['BV-TMHH', 'BV Truyền máu Huyết học TP.HCM', '118 Hồng Bàng, P.12, Q.5', 'Quận 5', 10.7568, 106.6634, '028 3957 1342'],
-      ['BV-CR', 'BV Chợ Rẫy (Trung tâm Huyết học)', '201B Nguyễn Chí Thanh, P.12, Q.5', 'Quận 5', 10.7579, 106.6596, '028 3855 4137'],
-      ['BV-115', 'BV Nhân dân 115', '527 Sư Vạn Hạnh, P.12, Q.10', 'Quận 10', 10.7726, 106.6656, '028 3865 2368'],
-      ['BV-DHYD', 'BV Đại học Y Dược TP.HCM', '215 Hồng Bàng, P.11, Q.5', 'Quận 5', 10.7555, 106.6648, '028 3855 4269'],
-      ['BV-ND1', 'BV Nhi Đồng 1', '341 Sư Vạn Hạnh, P.10, Q.10', 'Quận 10', 10.7689, 106.6698, '028 3927 1119']
-    ];
-    for (const h of hospitals) {
-      insertHospital.run(...h);
-    }
+  const insertHospital = db.prepare(`
+    INSERT OR IGNORE INTO hospitals (code, name, address, district, province, lat, lng, hotline, verified)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `);
+  const hospitals = [
+    // TP. Hồ Chí Minh
+    ['BV-TMHH', 'BV Truyền máu Huyết học TP.HCM', '118 Hồng Bàng, P.12, Q.5', 'Quận 5', 'TP. Hồ Chí Minh', 10.7568, 106.6634, '028 3957 1342'],
+    ['BV-CR', 'BV Chợ Rẫy (Trung tâm Huyết học)', '201B Nguyễn Chí Thanh, P.12, Q.5', 'Quận 5', 'TP. Hồ Chí Minh', 10.7579, 106.6596, '028 3855 4137'],
+    ['BV-115', 'BV Nhân dân 115', '527 Sư Vạn Hạnh, P.12, Q.10', 'Quận 10', 'TP. Hồ Chí Minh', 10.7726, 106.6656, '028 3865 2368'],
+    ['BV-DHYD', 'BV Đại học Y Dược TP.HCM', '215 Hồng Bàng, P.11, Q.5', 'Quận 5', 'TP. Hồ Chí Minh', 10.7555, 106.6648, '028 3855 4269'],
+    ['BV-ND1', 'BV Nhi Đồng 1', '341 Sư Vạn Hạnh, P.10, Q.10', 'Quận 10', 'TP. Hồ Chí Minh', 10.7689, 106.6698, '028 3927 1119'],
+    // Hà Nội
+    ['BV-VHH-HN', 'Viện Huyết học - Truyền máu Trung ương', 'Phố Phạm Văn Bạch, Yên Hòa, Cầu Giấy', 'Quận Cầu Giấy', 'Hà Nội', 21.0294, 105.7885, '024 3868 5582'],
+    ['BV-BM-HN', 'BV Bạch Mai', '78 Giải Phóng, Phương Mai, Đống Đa', 'Quận Đống Đa', 'Hà Nội', 21.0024, 105.8404, '024 3869 3731'],
+    ['BV-VD-HN', 'BV Hữu nghị Việt Đức', '40 Tràng Thi, Hàng Bông, Hoàn Kiếm', 'Quận Hoàn Kiếm', 'Hà Nội', 21.0282, 105.8467, '024 3825 3531'],
+    ['BV-108-HN', 'BV Trung ương Quân đội 108', '1 Trần Hưng Đạo, Bạch Đằng, Hai Bà Trưng', 'Quận Hai Bà Trưng', 'Hà Nội', 21.0189, 105.8602, '024 6278 4126'],
+    // Đà Nẵng
+    ['BV-DN', 'BV Đà Nẵng', '124 Hải Phòng, Thạch Thang, Hải Châu', 'Quận Hải Châu', 'Đà Nẵng', 16.0721, 108.2156, '0236 3821 118'],
+    ['BV-PSN-DN', 'BV Phụ sản - Nhi Đà Nẵng', '402 Lê Văn Hiến, Khuê Mỹ, Ngũ Hành Sơn', 'Quận Ngũ Hành Sơn', 'Đà Nẵng', 16.0218, 108.2484, '0236 3957 777'],
+    ['BV-C-DN', 'BV C Đà Nẵng', '122 Hải Phòng, Thạch Thang, Hải Châu', 'Quận Hải Châu', 'Đà Nẵng', 16.0715, 108.2179, '0236 3821 480'],
+    // Cần Thơ
+    ['BV-HHTM-CT', 'BV Huyết học - Truyền máu Cần Thơ', '317 Nguyễn Văn Linh, An Khánh, Ninh Kiều', 'Quận Ninh Kiều', 'Cần Thơ', 10.0309, 105.7745, '0292 3731 009'],
+    ['BV-DKTW-CT', 'BV Đa khoa Trung ương Cần Thơ', '315 Nguyễn Văn Linh, An Khánh, Ninh Kiều', 'Quận Ninh Kiều', 'Cần Thơ', 10.0323, 105.7582, '0292 3820 071'],
+    // Thừa Thiên Huế
+    ['BV-TW-HUE', 'BV Trung ương Huế', '16 Lê Lợi, Vĩnh Ninh, TP. Huế', 'TP. Huế', 'Thừa Thiên Huế', 16.4628, 107.5872, '0234 3822 325'],
+    ['BV-DHYD-HUE', 'BV Trường ĐH Y - Dược Huế', '41-51 Nguyễn Huệ, Vĩnh Ninh, TP. Huế', 'TP. Huế', 'Thừa Thiên Huế', 16.4576, 107.5861, '0234 3847 146'],
+    // Khánh Hòa
+    ['BV-DK-KH', 'BV Đa khoa tỉnh Khánh Hòa', '19 Yersin, Lộc Thọ, Nha Trang', 'TP. Nha Trang', 'Khánh Hòa', 12.2488, 109.1904, '0258 3822 175'],
+    ['BV-87-KH', 'BV Quân y 87', '78 Tuệ Tĩnh, Lộc Thọ, Nha Trang', 'TP. Nha Trang', 'Khánh Hòa', 12.2312, 109.1885, '0258 3521 678'],
+    // Hải Phòng
+    ['BV-VT-HP', 'BV Hữu nghị Việt Tiệp', '1 Nhà Thương, Cát Dài, Lê Chân', 'Quận Lê Chân', 'Hải Phòng', 20.8482, 106.6789, '0225 3846 218'],
+    ['BV-TE-HP', 'BV Trẻ em Hải Phòng', 'Tầng 1 Trần Nhân Tông, Lãm Hà, Kiến An', 'Quận Kiến An', 'Hải Phòng', 20.8165, 106.6322, '0225 3876 588'],
+    // Bình Dương
+    ['BV-DK-BD', 'BV Đa khoa tỉnh Bình Dương', '5 Phạm Ngọc Thạch, Hiệp Thành, Thủ Dầu Một', 'TP. Thủ Dầu Một', 'Bình Dương', 10.9922, 106.6525, '0274 3822 920'],
+    ['BV-BECAMEX-BD', 'BV Quốc tế Becamex', 'Đại lộ Bình Dương, Lái Thiêu, Thuận An', 'TP. Thuận An', 'Bình Dương', 10.9163, 106.7068, '0274 3681 681']
+  ];
+  for (const h of hospitals) {
+    insertHospital.run(...h);
   }
 
   const donorCount = db.prepare('SELECT COUNT(*) AS cnt FROM donors').get().cnt;
-  if (donorCount === 0) {
-    const insertDonor = db.prepare(`
-      INSERT INTO donors (
-        full_name, phone, blood_type, donation_preference,
-        last_donation_date, lat, lng, district, address_note,
-        is_available, total_donations
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+  const insertDonor = db.prepare(`
+    INSERT OR IGNORE INTO donors (
+      full_name, phone, blood_type, donation_preference,
+      last_donation_date, lat, lng, district, address_note,
+      is_available, total_donations
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
 
-    // Realistic donor distribution around District 5, 10, 1, 3, 11, Binh Thanh, Thu Duc
+  if (donorCount === 0) {
+    // Realistic donor distribution around TP.HCM
     const donors = [
       ['Nguyễn Minh Khang', '0901122001', 'O-', 'both', daysAgoISO(112), 10.7615, 106.6682, 'Quận 10', 'Gần ngã 6 Nguyễn Tri Phương', 1, 6],
       ['Trần Thảo Vy', '0901122002', 'O-', 'whole_blood', daysAgoISO(96), 10.7532, 106.6714, 'Quận 5', 'Đường Trần Hưng Đạo', 1, 4],
@@ -225,10 +253,26 @@ function seedDatabaseIfEmpty(db) {
       ['Trần Quang Huy', '0901122017', 'O-', 'whole_blood', daysAgoISO(118), 10.7549, 106.6608, 'Quận 5', 'Gần BV Hùng Vương (Đang tạm nghỉ)', 0, 6],
       ['Lâm Gia Bảo', '0901122018', 'O+', 'whole_blood', daysAgoISO(165), 10.8482, 106.7718, 'TP. Thủ Đức', 'Khu Ngã tư Thủ Đức (15 km)', 1, 9]
     ];
-
     for (const d of donors) {
       insertDonor.run(...d);
     }
+  }
+
+  // Regional donors across Hà Nội, Đà Nẵng, Cần Thơ, Huế, Khánh Hòa, Hải Phòng, Bình Dương
+  const regionalDonors = [
+    ['Phạm Anh Tuấn', '0902200001', 'O-', 'whole_blood', daysAgoISO(105), 21.0312, 105.7921, 'Cầu Giấy, Hà Nội', 'Gần Công viên Cầu Giấy', 1, 4],
+    ['Nguyễn Thu Hà', '0902200002', 'O+', 'both', daysAgoISO(92), 21.0068, 105.8429, 'Đống Đa, Hà Nội', 'Khu Bách Khoa - Giải Phóng', 1, 5],
+    ['Trần Đức Minh', '0902200003', 'A+', 'whole_blood', daysAgoISO(40), 21.0241, 105.8482, 'Hoàn Kiếm, Hà Nội', 'Gần Hồ Gươm (Đang chờ 84 ngày)', 1, 2],
+    ['Lê Thị Mai', '0902200004', 'B+', 'whole_blood', daysAgoISO(120), 16.0685, 108.2192, 'Hải Châu, Đà Nẵng', 'Gần Cầu Rồng', 1, 3],
+    ['Huỳnh Tấn Lộc', '0902200005', 'O-', 'whole_blood', daysAgoISO(95), 16.0744, 108.2118, 'Thanh Khê, Đà Nẵng', 'Đường Điện Biên Phủ', 1, 6],
+    ['Nguyễn Ngọc Trâm', '0902200006', 'O+', 'whole_blood', daysAgoISO(110), 10.0341, 105.7712, 'Ninh Kiều, Cần Thơ', 'Gần Bến Ninh Kiều', 1, 4],
+    ['Trần Quốc Việt', '0902200007', 'O-', 'whole_blood', daysAgoISO(135), 16.4648, 107.5905, 'TP. Huế', 'Đường Hùng Vương, Huế', 1, 5],
+    ['Võ Minh Nhật', '0902200008', 'O+', 'whole_blood', daysAgoISO(98), 12.2442, 109.1931, 'Nha Trang, Khánh Hòa', 'Gần Quảng trường 2/4', 1, 3],
+    ['Bùi Hoàng Long', '0902200009', 'A+', 'whole_blood', daysAgoISO(102), 20.8515, 106.6812, 'Lê Chân, Hải Phòng', 'Gần Hồ Tam Bạc', 1, 4],
+    ['Đoàn Thanh Phong', '0902200010', 'O-', 'whole_blood', daysAgoISO(114), 10.9854, 106.6562, 'Thủ Dầu Một, Bình Dương', 'Ngã Sáu Bình Dương', 1, 5]
+  ];
+  for (const d of regionalDonors) {
+    insertDonor.run(...d);
   }
 
   // Ensure all seeded/legacy donors without password get default demo password '123456'

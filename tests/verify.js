@@ -97,7 +97,7 @@ test('End-to-end role-based flow: donor register/login, admin QTV login, dispatc
   });
   assert.equal(loginDonorRes.status, 200);
 
-  // 3. Admin QTV logs in
+  // 3. Admin QTV logs in & checks provinces/hospitals
   const adminLoginRes = await fetch(`${baseUrl}/api/auth/admin/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -105,6 +105,27 @@ test('End-to-end role-based flow: donor register/login, admin QTV login, dispatc
   });
   assert.equal(adminLoginRes.status, 200);
   const { token: adminToken } = await adminLoginRes.json();
+
+  const bootstrap = await fetch(`${baseUrl}/api/bootstrap`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  }).then((r) => r.json());
+  assert.ok(bootstrap.provinces.includes('Hà Nội'));
+  assert.ok(bootstrap.provinces.includes('Đà Nẵng'));
+  assert.ok(bootstrap.hospitals.length >= 22);
+
+  // Admin adds a new provincial hospital
+  const addHospRes = await fetch(`${baseUrl}/api/hospitals`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+    body: JSON.stringify({
+      province: 'Nghệ An',
+      district: 'TP. Vinh',
+      name: 'BV Hữu nghị Đa khoa Nghệ An',
+      lat: 18.698,
+      lng: 105.689
+    })
+  });
+  assert.equal(addHospRes.status, 201);
 
   // 4. Admin sends Emergency Alert within 5 km
   const alertCreate = await fetch(`${baseUrl}/api/alerts`, {

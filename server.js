@@ -172,6 +172,7 @@ function createApp(options = {}) {
     return db.prepare(`
       SELECT a.*, h.name AS hospital_name, h.code AS hospital_code,
              h.address AS hospital_address, h.district AS hospital_district,
+             h.province AS hospital_province,
              h.lat AS hospital_lat, h.lng AS hospital_lng, h.hotline AS hospital_hotline,
              (SELECT COUNT(*) FROM alert_dispatches ad WHERE ad.alert_id = a.id AND ad.response_status = 'ACCEPTED') AS accepted_count,
              (SELECT COUNT(*) FROM alert_dispatches ad WHERE ad.alert_id = a.id AND ad.response_status = 'COMPLETED') AS completed_count
@@ -467,13 +468,49 @@ function createApp(options = {}) {
     return res.json({ role: 'donor', donor, vapidPublicKey: vapidKeys.publicKey });
   });
 
-  app.get('/api/hospitals', (req, res) => {
+  function getHospitalsAndProvinces() {
     const hospitals = db.prepare('SELECT * FROM hospitals ORDER BY id ASC').all();
-    res.json({ hospitals, vapidPublicKey: vapidKeys.publicKey, bloodTypes: BLOOD_TYPES });
+    const provinces = [...new Set(hospitals.map((h) => h.province).filter(Boolean))];
+    return { hospitals, provinces };
+  }
+
+  app.get('/api/hospitals', (req, res) => {
+    const { hospitals, provinces } = getHospitalsAndProvinces();
+    res.json({ hospitals, provinces, vapidPublicKey: vapidKeys.publicKey, bloodTypes: BLOOD_TYPES });
+  });
+
+  app.post('/api/hospitals', requireAdmin, (req, res) => {
+    try {
+      const { name, code, province, district, address, hotline, lat, lng } = req.body || {};
+      if (!name || !province || lat === undefined || lng === undefined) {
+        return res.status(400).json({ error: 'Vui lòng nhập Tên bệnh viện, Tỉnh/Thành và tọa độ (lat, lng)' });
+      }
+      const cleanCode = String(code || `BV-${Date.now().toString().slice(-5)}`).trim().toUpperCase();
+      const result = db.prepare(`
+        INSERT INTO hospitals (code, name, address, district, province, lat, lng, hotline, verified)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+      `).run(
+        cleanCode,
+        String(name).trim(),
+        String(address || district || province).trim(),
+        String(district || '').trim(),
+        String(province).trim(),
+        Number(lat),
+        Number(lng),
+        String(hotline || 'Đang cập nhật').trim()
+      );
+      const created = db.prepare('SELECT * FROM hospitals WHERE id = ?').get(Number(result.lastInsertRowid));
+      res.status(201).json({ hospital: created });
+    } catch (err) {
+      if (String(err.message).includes('UNIQUE')) {
+        return res.status(409).json({ error: 'Mã bệnh viện đã tồn tại' });
+      }
+      res.status(500).json({ error: err.message });
+    }
   });
 
   app.get('/api/bootstrap', requireAdmin, (req, res) => {
-    const hospitals = db.prepare('SELECT * FROM hospitals ORDER BY id ASC').all();
+    const { hospitals, provinces } = getHospitalsAndProvinces();
     const donors = getEnrichedDonors();
     const alerts = getAlertsWithHospital();
     const activeDispatches = db.prepare(`
@@ -491,6 +528,7 @@ function createApp(options = {}) {
         whole_blood: RBC_COMPATIBILITY,
         platelet: PLATELET_COMPATIBILITY
       },
+      provinces,
       hospitals,
       donors,
       alerts,
