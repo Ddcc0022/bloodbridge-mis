@@ -739,3 +739,135 @@ th {
     height: 310px;
   }
 }
+
+/* Auth Screen & Portrait Mobile App Shell */
+.auth-wrap {
+  min-height: calc(100vh - 80px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 430px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 20px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+}
+
+.auth-role-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--surface-muted);
+  padding: 4px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+}
+
+.auth-role-btn {
+  border: 0;
+  background: transparent;
+  padding: 10px 8px;
+  border-radius: 9px;
+  font-weight: 700;
+  font-size: 0.86rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.auth-role-btn.active {
+  background: var(--surface);
+  color: var(--primary);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.mobile-donor-shell {
+  max-width: 500px;
+  margin: 0 auto;
+  padding: 12px 12px calc(86px + env(safe-area-inset-bottom));
+}
+
+.mobile-donor-shell .btn {
+  min-height: 44px;
+}
+
+.mobile-donor-shell .form-control {
+  min-height: 44px;
+  font-size: 0.96rem;
+}
+
+.donor-subpanel {
+  display: none;
+}
+
+.donor-subpanel.active {
+  display: block;
+}
+
+.hospital-mobile-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 10px;
+  box-shadow: var(--shadow);
+}
+
+.donor-bottom-nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 960;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(10px);
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+}
+
+.donor-bottom-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 4px;
+  border-radius: 10px;
+  cursor: pointer;
+  position: relative;
+}
+
+.donor-bottom-btn.active {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.donor-nav-badge {
+  position: absolute;
+  top: 2px;
+  right: 16%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 999px;
+  display: none;
+}
+
+.donor-nav-badge.show {
+  display: inline-block;
+}
+

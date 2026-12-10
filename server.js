@@ -5,7 +5,8 @@ const express = require('express');
 const webpush = require('web-push');
 const QRCode = require('qrcode');
 
-const { initDb, getVapidKeys, daysAgoISO } = require('./src/db');
+const { initDb, getVapidKeys, getAuthSecret, daysAgoISO } = require('./src/db');
+const { hashPassword, verifyPassword, signToken, verifyToken } = require('./src/auth');
 const { ensureIcons } = require('./src/icons');
 const {
   COOLDOWN_DAYS,
@@ -45,6 +46,7 @@ function createApp(options = {}) {
 
   const db = initDb(options.dbPath);
   const vapidKeys = getVapidKeys(db);
+  const authSecret = getAuthSecret(db);
 
   webpush.setVapidDetails(
     'mailto:admin@bloodbridge-mis.local',
@@ -112,10 +114,12 @@ function createApp(options = {}) {
   app.use('/vendor/leaflet', express.static(path.join(__dirname, 'node_modules', 'leaflet', 'dist')));
   app.use(express.static(publicDir));
 
-  // Helper to enrich donors with live 84-day eligibility & push subscription count
+  // Helper to enrich donors with live 84-day eligibility & push subscription count (strip password_hash)
   function getEnrichedDonors() {
     const donors = db.prepare(`
-      SELECT d.*,
+      SELECT d.id, d.full_name, d.phone, d.blood_type, d.donation_preference,
+             d.last_donation_date, d.lat, d.lng, d.district, d.address_note,
+             d.is_available, d.total_donations, d.created_at, d.updated_at,
         (SELECT COUNT(*) FROM push_subscriptions ps WHERE ps.donor_id = d.id) AS push_device_count
       FROM donors d
       ORDER BY d.id ASC
@@ -127,6 +131,41 @@ function createApp(options = {}) {
       push_enabled: d.push_device_count > 0,
       eligibility: evaluateEligibility(d.last_donation_date, new Date(), COOLDOWN_DAYS)
     }));
+  }
+
+  function extractToken(req) {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    if (req.query && req.query.token) {
+      return String(req.query.token).trim();
+    }
+    return null;
+  }
+
+  function getAuthUser(req) {
+    const token = extractToken(req);
+    if (!token) return null;
+    return verifyToken(token, authSecret);
+  }
+
+  function requireAdmin(req, res, next) {
+    const user = getAuthUser(req);
+    if (!user || user.role !== 'admin') {
+      return res.status(401).json({ error: 'Yêu cầu đăng nhập tài khoản Quản trị viên (QTV)' });
+    }
+    req.user = user;
+    next();
+  }
+
+  function requireDonorOrAdmin(req, res, next) {
+    const user = getAuthUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập để thực hiện thao tác này' });
+    }
+    req.user = user;
+    next();
   }
 
   function getAlertsWithHospital() {
@@ -320,7 +359,120 @@ function createApp(options = {}) {
     res.json({ active: false, url: null, statusText: tunnelState.statusText });
   });
 
-  app.get('/api/bootstrap', (req, res) => {
+  // Authentication Routes (Donor Mobile App & Admin/Hospital QTV Portal)
+  app.post('/api/auth/donor/register', (req, res) => {
+    try {
+      const {
+        full_name,
+        phone,
+        password,
+        blood_type,
+        last_donation_date = null,
+        lat = null,
+        lng = null,
+        district = '',
+        address_note = ''
+      } = req.body || {};
+
+      if (!full_name || !phone || !password || !BLOOD_TYPES.includes(blood_type)) {
+        return res.status(400).json({ error: 'Vui lòng nhập đầy đủ Họ tên, SĐT, Mật khẩu và Nhóm máu' });
+      }
+      if (String(password).length < 4) {
+        return res.status(400).json({ error: 'Mật khẩu cần tối thiểu 4 ký tự' });
+      }
+
+      const cleanPhone = String(phone).trim();
+      const existing = db.prepare('SELECT id FROM donors WHERE phone = ?').get(cleanPhone);
+      if (existing) {
+        return res.status(409).json({ error: 'Số điện thoại này đã được đăng ký. Vui lòng đăng nhập!' });
+      }
+
+      const cleanDate = last_donation_date && String(last_donation_date).trim() ? String(last_donation_date).trim() : null;
+      const result = db.prepare(`
+        INSERT INTO donors (
+          full_name, phone, blood_type, donation_preference,
+          last_donation_date, lat, lng, district, address_note,
+          is_available, total_donations, password_hash
+        ) VALUES (?, ?, ?, 'whole_blood', ?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(
+        String(full_name).trim(),
+        cleanPhone,
+        blood_type,
+        cleanDate,
+        lat !== null && lat !== '' ? Number(lat) : 10.759,
+        lng !== null && lng !== '' ? Number(lng) : 106.665,
+        String(district || 'TP.HCM').trim(),
+        String(address_note || '').trim(),
+        cleanDate ? 1 : 0,
+        hashPassword(password)
+      );
+
+      const donor = getEnrichedDonors().find((d) => d.id === Number(result.lastInsertRowid));
+      const token = signToken({ role: 'donor', id: donor.id, phone: donor.phone }, authSecret);
+      broadcastSse('donor_updated', { donor });
+      res.status(201).json({ token, role: 'donor', donor });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/donor/login', (req, res) => {
+    const { phone, password } = req.body || {};
+    if (!phone || !password) {
+      return res.status(400).json({ error: 'Vui lòng nhập Số điện thoại và Mật khẩu' });
+    }
+    const row = db.prepare('SELECT id, password_hash FROM donors WHERE phone = ?').get(String(phone).trim());
+    if (!row || !verifyPassword(password, row.password_hash)) {
+      return res.status(401).json({ error: 'Số điện thoại hoặc mật khẩu không chính xác' });
+    }
+    const donor = getEnrichedDonors().find((d) => d.id === row.id);
+    const token = signToken({ role: 'donor', id: donor.id, phone: donor.phone }, authSecret);
+    res.json({ token, role: 'donor', donor });
+  });
+
+  app.post('/api/auth/admin/login', (req, res) => {
+    const { username, password } = req.body || {};
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Vui lòng nhập Tài khoản và Mật khẩu QTV' });
+    }
+    const adminRow = db.prepare('SELECT * FROM admins WHERE username = ?').get(String(username).trim());
+    if (!adminRow || !verifyPassword(password, adminRow.password_hash)) {
+      return res.status(401).json({ error: 'Tài khoản hoặc mật khẩu Quản trị viên không đúng' });
+    }
+    const token = signToken({ role: 'admin', id: adminRow.id, username: adminRow.username }, authSecret);
+    res.json({
+      token,
+      role: 'admin',
+      admin: {
+        id: adminRow.id,
+        username: adminRow.username,
+        full_name: adminRow.full_name,
+        hospital_id: adminRow.hospital_id
+      }
+    });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = getAuthUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Chưa đăng nhập' });
+    }
+    if (user.role === 'admin') {
+      const adminRow = db.prepare('SELECT id, username, full_name, hospital_id FROM admins WHERE id = ?').get(user.id);
+      if (!adminRow) return res.status(401).json({ error: 'Phiên đăng nhập hết hạn' });
+      return res.json({ role: 'admin', admin: adminRow, vapidPublicKey: vapidKeys.publicKey });
+    }
+    const donor = getEnrichedDonors().find((d) => d.id === user.id);
+    if (!donor) return res.status(401).json({ error: 'Không tìm thấy tài khoản' });
+    return res.json({ role: 'donor', donor, vapidPublicKey: vapidKeys.publicKey });
+  });
+
+  app.get('/api/hospitals', (req, res) => {
+    const hospitals = db.prepare('SELECT * FROM hospitals ORDER BY id ASC').all();
+    res.json({ hospitals, vapidPublicKey: vapidKeys.publicKey, bloodTypes: BLOOD_TYPES });
+  });
+
+  app.get('/api/bootstrap', requireAdmin, (req, res) => {
     const hospitals = db.prepare('SELECT * FROM hospitals ORDER BY id ASC').all();
     const donors = getEnrichedDonors();
     const alerts = getAlertsWithHospital();
@@ -347,11 +499,11 @@ function createApp(options = {}) {
   });
 
   // Donors CRUD & GPS updates
-  app.get('/api/donors', (req, res) => {
+  app.get('/api/donors', requireAdmin, (req, res) => {
     res.json({ donors: getEnrichedDonors() });
   });
 
-  app.post('/api/donors', (req, res) => {
+  app.post('/api/donors', requireAdmin, (req, res) => {
     try {
       const {
         full_name,
@@ -403,9 +555,12 @@ function createApp(options = {}) {
     }
   });
 
-  app.patch('/api/donors/:id', (req, res) => {
+  app.patch('/api/donors/:id', requireDonorOrAdmin, (req, res) => {
     try {
       const id = Number(req.params.id);
+      if (req.user.role !== 'admin' && req.user.id !== id) {
+        return res.status(403).json({ error: 'Bạn chỉ có thể cập nhật hồ sơ của chính mình' });
+      }
       const current = db.prepare('SELECT * FROM donors WHERE id = ?').get(id);
       if (!current) {
         return res.status(404).json({ error: 'Không tìm thấy hồ sơ người hiến' });
@@ -440,8 +595,11 @@ function createApp(options = {}) {
     }
   });
 
-  app.get('/api/donors/:id/inbox', (req, res) => {
+  app.get('/api/donors/:id/inbox', requireDonorOrAdmin, (req, res) => {
     const donorId = Number(req.params.id);
+    if (req.user.role !== 'admin' && req.user.id !== donorId) {
+      return res.status(403).json({ error: 'Không có quyền truy cập hộp thư của người khác' });
+    }
     const donor = getEnrichedDonors().find((d) => d.id === donorId);
     if (!donor) {
       return res.status(404).json({ error: 'Không tìm thấy người hiến' });
@@ -469,10 +627,10 @@ function createApp(options = {}) {
   });
 
   // Push Notification Subscription & Test
-  app.post('/api/push/subscribe', (req, res) => {
+  app.post('/api/push/subscribe', requireDonorOrAdmin, (req, res) => {
     try {
       const { donor_id, subscription, device_label } = req.body || {};
-      const donorId = Number(donor_id);
+      const donorId = req.user.role === 'donor' ? req.user.id : Number(donor_id);
       const donor = db.prepare('SELECT id FROM donors WHERE id = ?').get(donorId);
       if (!donor) {
         return res.status(404).json({ error: 'Không tìm thấy hồ sơ người hiến' });
@@ -503,9 +661,9 @@ function createApp(options = {}) {
     }
   });
 
-  app.post('/api/push/test', async (req, res) => {
+  app.post('/api/push/test', requireDonorOrAdmin, async (req, res) => {
     try {
-      const donorId = Number(req.body?.donor_id);
+      const donorId = req.user.role === 'donor' ? req.user.id : Number(req.body?.donor_id);
       const donor = db.prepare('SELECT * FROM donors WHERE id = ?').get(donorId);
       if (!donor) {
         return res.status(404).json({ error: 'Không tìm thấy người hiến' });
@@ -527,7 +685,7 @@ function createApp(options = {}) {
   });
 
   // Live DSS Preview before sending emergency alert
-  app.post('/api/alerts/preview', (req, res) => {
+  app.post('/api/alerts/preview', requireAdmin, (req, res) => {
     const {
       hospital_id = 1,
       custom_lat = null,
@@ -564,7 +722,7 @@ function createApp(options = {}) {
   });
 
   // Create Emergency Alert & Dispatch Notifications
-  app.post('/api/alerts', async (req, res) => {
+  app.post('/api/alerts', requireAdmin, async (req, res) => {
     try {
       const {
         hospital_id = 1,
@@ -696,7 +854,7 @@ function createApp(options = {}) {
     }
   });
 
-  app.get('/api/alerts/:id', (req, res) => {
+  app.get('/api/alerts/:id', requireAdmin, (req, res) => {
     const id = Number(req.params.id);
     const alert = getAlertsWithHospital().find((a) => a.id === id);
     if (!alert) {
@@ -712,7 +870,7 @@ function createApp(options = {}) {
     res.json({ alert, dispatches });
   });
 
-  app.patch('/api/alerts/:id/status', (req, res) => {
+  app.patch('/api/alerts/:id/status', requireAdmin, (req, res) => {
     const id = Number(req.params.id);
     const status = req.body?.status;
     if (!['ACTIVE', 'FULFILLED', 'CANCELLED'].includes(status)) {
@@ -728,7 +886,7 @@ function createApp(options = {}) {
   });
 
   // Donor responds to alert OR hospital marks donation completed (triggers 84-day cooldown!)
-  app.post('/api/dispatches/:id/respond', (req, res) => {
+  app.post('/api/dispatches/:id/respond', requireDonorOrAdmin, (req, res) => {
     try {
       const id = Number(req.params.id);
       const { response_status, eta_minutes = null } = req.body || {};
@@ -800,7 +958,7 @@ function createApp(options = {}) {
   });
 
   // MIS Analytics & BI Endpoint
-  app.get('/api/analytics', (req, res) => {
+  app.get('/api/analytics', requireAdmin, (req, res) => {
     const donors = getEnrichedDonors();
     const alerts = getAlertsWithHospital();
     const dispatches = db.prepare('SELECT * FROM alert_dispatches').all();
@@ -876,7 +1034,7 @@ function createApp(options = {}) {
   });
 
   // CSV Exports for Excel / MIS Reporting (UTF-8 with BOM)
-  app.get('/api/export/donors.csv', (req, res) => {
+  app.get('/api/export/donors.csv', requireAdmin, (req, res) => {
     const donors = getEnrichedDonors();
     const header = [
       'ID', 'HoTen', 'SoDienThoai', 'NhomMau', 'LanHienGanNhat',
@@ -904,7 +1062,7 @@ function createApp(options = {}) {
     res.send(csv);
   });
 
-  app.get('/api/export/alerts.csv', (req, res) => {
+  app.get('/api/export/alerts.csv', requireAdmin, (req, res) => {
     const alerts = getAlertsWithHospital();
     const header = [
       'ID', 'ThoiGian', 'BenhVien', 'NhomMau', 'ChePham', 'SoDonVi',

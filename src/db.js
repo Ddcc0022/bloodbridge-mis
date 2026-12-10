@@ -3,10 +3,12 @@
  * Uses Node.js built-in node:sqlite (DatabaseSync) - zero native build dependencies.
  */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const webpush = require('web-push');
+const { hashPassword } = require('./auth');
 
 function daysAgoISO(days) {
   if (days === null || days === undefined) return null;
@@ -53,8 +55,20 @@ function initDb(dbPath = path.join(__dirname, '..', 'data', 'bloodbridge.db')) {
       address_note TEXT NOT NULL DEFAULT '',
       is_available INTEGER NOT NULL DEFAULT 1,
       total_donations INTEGER NOT NULL DEFAULT 0,
+      password_hash TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS admins (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      hospital_id INTEGER NOT NULL DEFAULT 1,
+      role TEXT NOT NULL DEFAULT 'ADMIN',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (hospital_id) REFERENCES hospitals(id)
     );
 
     CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -117,10 +131,31 @@ function initDb(dbPath = path.join(__dirname, '..', 'data', 'bloodbridge.db')) {
     );
   `);
 
+  // Safe migration for existing databases
+  const donorCols = db.prepare('PRAGMA table_info(donors)').all().map((c) => c.name);
+  if (!donorCols.includes('password_hash')) {
+    db.exec('ALTER TABLE donors ADD COLUMN password_hash TEXT;');
+  }
+
   ensureVapidKeys(db);
+  ensureAuthSecret(db);
   seedDatabaseIfEmpty(db);
 
   return db;
+}
+
+function ensureAuthSecret(db) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('auth_secret');
+  if (!row) {
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(
+      'auth_secret',
+      crypto.randomBytes(32).toString('hex')
+    );
+  }
+}
+
+function getAuthSecret(db) {
+  return db.prepare('SELECT value FROM settings WHERE key = ?').get('auth_secret').value;
 }
 
 function ensureVapidKeys(db) {
@@ -196,6 +231,25 @@ function seedDatabaseIfEmpty(db) {
     }
   }
 
+  // Ensure all seeded/legacy donors without password get default demo password '123456'
+  const missingPwDonors = db.prepare('SELECT id FROM donors WHERE password_hash IS NULL').all();
+  if (missingPwDonors.length > 0) {
+    const defaultDonorHash = hashPassword('123456');
+    const upd = db.prepare('UPDATE donors SET password_hash = ? WHERE id = ?');
+    for (const row of missingPwDonors) {
+      upd.run(defaultDonorHash, row.id);
+    }
+  }
+
+  // Seed default Hospital / MIS Admin account
+  const adminCount = db.prepare('SELECT COUNT(*) AS cnt FROM admins').get().cnt;
+  if (adminCount === 0) {
+    db.prepare(`
+      INSERT INTO admins (username, password_hash, full_name, hospital_id, role)
+      VALUES (?, ?, ?, ?, 'ADMIN')
+    `).run('admin', hashPassword('admin123'), 'Quản trị viên Bệnh viện (QTV)', 1);
+  }
+
   // Seed one historical fulfilled alert + one active demo alert so the UI immediately shows live MIS data
   const alertCount = db.prepare('SELECT COUNT(*) AS cnt FROM alerts').get().cnt;
   if (alertCount === 0) {
@@ -249,4 +303,4 @@ function seedDatabaseIfEmpty(db) {
   }
 }
 
-module.exports = { initDb, getVapidKeys, daysAgoISO };
+module.exports = { initDb, getVapidKeys, getAuthSecret, daysAgoISO };

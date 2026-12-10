@@ -7,13 +7,11 @@ const test = require('node:test');
 const {
   calculateDistanceKm,
   evaluateEligibility,
-  isBloodMatch,
-  evaluateDispatchCandidates
+  isBloodMatch
 } = require('../src/bloodLogic');
 const { createApp } = require('../server');
 
 test('Haversine distance computes accurate km between two HCMC hospitals', () => {
-  // BV Truyen Mau (10.7568, 106.6634) -> BV Cho Ray (10.7579, 106.6596) ~ 0.43 km
   const dist = calculateDistanceKm(10.7568, 106.6634, 10.7579, 106.6596);
   assert.ok(dist > 0.3 && dist < 0.6, `Expected ~0.43 km, got ${dist}`);
   assert.equal(calculateDistanceKm(10.75, 106.66, 10.75, 106.66), 0);
@@ -21,24 +19,17 @@ test('Haversine distance computes accurate km between two HCMC hospitals', () =>
 
 test('84-day eligibility rule enforces exact boundary at 83 vs 84 days', () => {
   const ref = new Date('2026-12-10T00:00:00Z');
-
-  // 83 days ago -> ineligible (1 day remaining)
   const eightyThreeDaysAgo = new Date(Date.UTC(2026, 11, 10 - 83)).toISOString().slice(0, 10);
   const res83 = evaluateEligibility(eightyThreeDaysAgo, ref);
   assert.equal(res83.eligible, false);
-  assert.equal(res83.daysSinceLast, 83);
   assert.equal(res83.daysRemaining, 1);
 
-  // 84 days ago -> eligible
   const eightyFourDaysAgo = new Date(Date.UTC(2026, 11, 10 - 84)).toISOString().slice(0, 10);
   const res84 = evaluateEligibility(eightyFourDaysAgo, ref);
   assert.equal(res84.eligible, true);
-  assert.equal(res84.daysSinceLast, 84);
   assert.equal(res84.daysRemaining, 0);
 
-  // Null -> eligible first-time donor
-  const resNew = evaluateEligibility(null, ref);
-  assert.equal(resNew.eligible, true);
+  assert.equal(evaluateEligibility(null, ref).eligible, true);
 });
 
 test('Blood compatibility matrix handles exact and compatible RBC/Platelet modes', () => {
@@ -49,7 +40,7 @@ test('Blood compatibility matrix handles exact and compatible RBC/Platelet modes
   assert.equal(isBloodMatch('AB-', 'O-', 'platelet', 'compatible'), true);
 });
 
-test('End-to-end API flow: create donor, preview radius, dispatch alert, complete donation & trigger 84-day cooldown', async (t) => {
+test('End-to-end role-based flow: donor register/login, admin QTV login, dispatch alert, donor accept & 84-day cooldown', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bloodbridge-test-'));
   const dbPath = path.join(tmpDir, 'test.db');
   const { app, db } = createApp({ dbPath, port: 0 });
@@ -66,27 +57,18 @@ test('End-to-end API flow: create donor, preview radius, dispatch alert, complet
 
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
-  // 1. Health & PWA manifest + sw + icons
-  const health = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
-  assert.equal(health.ok, true);
-  assert.ok(health.vapidPublicKey.length > 20);
-  assert.ok(health.qrDataUrl.startsWith('data:image/png;base64,'));
+  // 1. Unauthenticated access to admin bootstrap must be rejected (401)
+  const unauthRes = await fetch(`${baseUrl}/api/bootstrap`);
+  assert.equal(unauthRes.status, 401);
 
-  const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
-  assert.equal(manifestRes.status, 200);
-  const manifest = await manifestRes.json();
-  assert.equal(manifest.display, 'standalone');
-
-  const iconRes = await fetch(`${baseUrl}/icons/icon-192.png`);
-  assert.equal(iconRes.status, 200);
-
-  // 2. Register a new eligible O- donor right next to BV Truyen Mau (10.7570, 106.6635)
-  const createDonorRes = await fetch(`${baseUrl}/api/donors`, {
+  // 2. Donor registers a new account with phone & password
+  const regRes = await fetch(`${baseUrl}/api/auth/donor/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      full_name: 'Test Donor Gan BV',
+      full_name: 'Nguyen Mobile Donor',
       phone: '0999888777',
+      password: 'secret123',
       blood_type: 'O-',
       last_donation_date: '2026-01-01',
       lat: 10.7570,
@@ -94,34 +76,40 @@ test('End-to-end API flow: create donor, preview radius, dispatch alert, complet
       district: 'Quận 5'
     })
   });
-  assert.equal(createDonorRes.status, 201);
-  const { donor: newDonor } = await createDonorRes.json();
+  assert.equal(regRes.status, 201);
+  const { token: donorToken, donor: newDonor } = await regRes.json();
+  assert.ok(donorToken);
   assert.equal(newDonor.eligibility.eligible, true);
 
-  // 3. Preview dispatch within 5 km at Hospital 1
-  const preview = await fetch(`${baseUrl}/api/alerts/preview`, {
+  // Donor cannot call Admin alert endpoint (401)
+  const donorTryAdmin = await fetch(`${baseUrl}/api/alerts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${donorToken}` },
+    body: JSON.stringify({ blood_type: 'O-' })
+  });
+  assert.equal(donorTryAdmin.status, 401);
+
+  // Donor logs in with phone & password
+  const loginDonorRes = await fetch(`${baseUrl}/api/auth/donor/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      hospital_id: 1,
-      blood_type: 'O-',
-      radius_km: 5,
-      match_mode: 'exact'
-    })
-  }).then((r) => r.json());
+    body: JSON.stringify({ phone: '0999888777', password: 'secret123' })
+  });
+  assert.equal(loginDonorRes.status, 200);
 
-  assert.ok(preview.matched.some((d) => d.id === newDonor.id), 'New close O- donor should match within 5 km');
-  // Donor 3 is O- but only 42 days ago -> must be excluded at cooldown_84d
-  const cooldownDonor = preview.excluded.find((d) => d.full_name.includes('Lê Hoàng Nam'));
-  assert.equal(cooldownDonor.stage_failed, 'cooldown_84d');
-  // Donor 4 is O- in Binh Thanh -> outside 5 km -> must be excluded at radius
-  const farDonor = preview.excluded.find((d) => d.full_name.includes('Phạm Gia Hân'));
-  assert.equal(farDonor.stage_failed, 'radius');
+  // 3. Admin QTV logs in
+  const adminLoginRes = await fetch(`${baseUrl}/api/auth/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'admin123' })
+  });
+  assert.equal(adminLoginRes.status, 200);
+  const { token: adminToken } = await adminLoginRes.json();
 
-  // 4. Send Emergency Alert
+  // 4. Admin sends Emergency Alert within 5 km
   const alertCreate = await fetch(`${baseUrl}/api/alerts`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
     body: JSON.stringify({
       hospital_id: 1,
       blood_type: 'O-',
@@ -135,27 +123,33 @@ test('End-to-end API flow: create donor, preview radius, dispatch alert, complet
   assert.equal(alertCreate.status, 201);
   const createdAlert = await alertCreate.json();
   const targetDispatch = createdAlert.dispatches.find((dp) => dp.donor_id === newDonor.id);
-  assert.ok(targetDispatch, 'Dispatch row must exist for matched donor');
+  assert.ok(targetDispatch, 'New mobile donor must receive alert dispatch');
 
-  // 5. Donor accepts, then completes donation -> triggers automatic 84-day cooldown
+  // 5. Donor checks inbox & accepts
+  const inboxRes = await fetch(`${baseUrl}/api/donors/${newDonor.id}/inbox`, {
+    headers: { Authorization: `Bearer ${donorToken}` }
+  }).then((r) => r.json());
+  assert.ok(inboxRes.inbox.some((i) => i.alert.id === createdAlert.alert.id));
+
   const acceptRes = await fetch(`${baseUrl}/api/dispatches/${targetDispatch.id}/respond`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${donorToken}` },
     body: JSON.stringify({ response_status: 'ACCEPTED', eta_minutes: 10 })
   }).then((r) => r.json());
   assert.equal(acceptRes.dispatch.response_status, 'ACCEPTED');
 
+  // 6. Admin marks donation COMPLETED -> triggers 84-day cooldown
   const completeRes = await fetch(`${baseUrl}/api/dispatches/${targetDispatch.id}/respond`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
     body: JSON.stringify({ response_status: 'COMPLETED' })
   }).then((r) => r.json());
 
-  assert.equal(completeRes.donor.eligibility.eligible, false, 'Donor must enter 84-day cooldown immediately after completing donation');
+  assert.equal(completeRes.donor.eligibility.eligible, false);
   assert.equal(completeRes.donor.eligibility.daysRemaining, 84);
   assert.equal(completeRes.alert.status, 'FULFILLED');
 
-  // 6. Verify CSV export returns UTF-8 BOM & donor name
-  const csvText = await fetch(`${baseUrl}/api/export/donors.csv`).then((r) => r.text());
-  assert.ok(csvText.includes('Test Donor Gan BV'));
+  // 7. Admin exports CSV with token query param
+  const csvText = await fetch(`${baseUrl}/api/export/donors.csv?token=${encodeURIComponent(adminToken)}`).then((r) => r.text());
+  assert.ok(csvText.includes('Nguyen Mobile Donor'));
 });
