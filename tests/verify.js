@@ -194,9 +194,14 @@ test('End-to-end role-based flow: donor register/login, admin QTV login, dispatc
   });
   try {
     const base2 = `http://127.0.0.1:${srv2.address().port}`;
+    const admin2 = await fetch(`${base2}/api/auth/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin123' })
+    }).then((r) => r.json());
     const restoreRes = await fetch(`${base2}/api/admin/restore`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin2.token}` },
       body: JSON.stringify(backupRes)
     });
     assert.equal(restoreRes.status, 200);
