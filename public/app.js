@@ -1,33 +1,80 @@
-/* BloodBridge MIS Frontend — Role-Separated Mobile Donor App & Admin QTV Portal */
+/* BloodBridge MIS — Enterprise Desktop & Mobile PWA Application (desktop-webapp-ui-design) */
 
 const state = {
   token: localStorage.getItem('bb_token') || null,
-  role: null, // 'donor' | 'admin' | null
+  role: null, // 'donor' | 'admin' | 'guest' | null
   donor: null,
   admin: null,
   vapidPublicKey: null,
   hospitals: [],
+  provinces: [],
   bootstrap: null,
   analytics: null,
-  selectedAlertId: null,
-  detailProvince: 'ALL',
-  detailHospitalId: 'ALL',
+  view: 'login',
+  donorSubTab: 'home',
+
+  // Dispatch Workbench Draft
   selectedProvince: 'TP. Hồ Chí Minh',
+  selectedHospitalId: 1,
   selectedBloodType: 'O-',
+  alertComponent: 'whole_blood',
+  alertMatchMode: 'exact',
+  alertUnits: 2,
+  alertUrgency: 'CRITICAL',
+  alertRadius: 5,
+  alertNote: '',
   customOrigin: { enabled: false, lat: null, lng: null },
   preview: null,
-  adminTab: 'dispatch',
-  donorSubTab: 'home',
+
+  // Dispatch Audit Filters
+  detailProvince: 'ALL',
+  detailHospitalId: 'ALL',
+  selectedAlertId: null,
+
+  // Master-Detail CRUD Drafts (Donor & Hospital)
+  donorCrud: { isNew: false, dirty: false, selectedId: null, search: '', blood: '', elig: '' },
+  hospCrud: { isNew: false, dirty: false, selectedId: null, province: 'ALL' },
+
+  // Map & Connectivity
   swRegistration: null,
   sse: null,
   map: null,
-  mapLayers: {
-    tile: null,
-    circle: null,
-    hospitalMarker: null,
-    donorLayer: null
-  }
+  mapLayers: { tile: null, circle: null, hospitalMarker: null, donorLayer: null },
+  tileErrors: 0,
+  tileFallbackNotified: false
 };
+
+const views = {};
+function registerView(name, fn) {
+  views[name] = fn;
+}
+
+function destroyMap() {
+  if (state.map) {
+    try {
+      state.map.remove();
+    } catch {
+      // ignore
+    }
+    state.map = null;
+  }
+  state.mapLayers = { tile: null, circle: null, hospitalMarker: null, donorLayer: null };
+  state.tileErrors = 0;
+}
+
+function closeModal() {
+  document.getElementById('modalRoot').innerHTML = '';
+}
+
+async function navigate(viewName, arg) {
+  destroyMap();
+  closeModal();
+  state.view = viewName;
+  const handler = views[viewName];
+  if (handler) {
+    await handler(arg);
+  }
+}
 
 function esc(value) {
   return String(value ?? '')
@@ -38,17 +85,17 @@ function esc(value) {
     .replace(/'/g, '&#39;');
 }
 
-function showToast(message, isEmergency = false) {
-  const stack = document.getElementById('toastStack');
+function showToast(message, type = 'ok') {
+  const root = document.getElementById('toastRoot');
   const el = document.createElement('div');
-  el.className = `toast${isEmergency ? ' emergency' : ''}`;
+  el.className = `toast ${type === 'err' ? 'err' : 'ok'}`;
   el.textContent = message;
-  stack.appendChild(el);
+  root.appendChild(el);
   setTimeout(() => {
     el.style.opacity = '0';
     el.style.transition = 'opacity 0.25s ease';
     setTimeout(() => el.remove(), 260);
-  }, isEmergency ? 6500 : 3800);
+  }, type === 'err' ? 5000 : 3600);
 }
 
 function playAlertBeep() {
@@ -68,7 +115,7 @@ function playAlertBeep() {
     osc.start();
     osc.stop(ctx.currentTime + 0.36);
   } catch {
-    // ignore before user gesture
+    // ignore
   }
 }
 
@@ -104,9 +151,9 @@ async function api(url, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && state.token && !url.includes('/api/auth/')) {
-      logout(false);
+      doLogout(false);
     }
-    throw new Error(data.error || `HTTP ${res.status}`);
+    throw new Error(data.error || `Lỗi máy chủ (HTTP ${res.status})`);
   }
   return data;
 }
@@ -121,521 +168,749 @@ function setSession(token, role, userObj) {
   } else if (role === 'admin') {
     state.admin = userObj;
     state.donor = null;
+  } else {
+    state.donor = null;
+    state.admin = null;
   }
 }
 
-function logout(notify = true) {
+function doLogout(notify = true) {
   state.token = null;
   state.role = null;
   state.donor = null;
   state.admin = null;
   state.bootstrap = null;
+  state.analytics = null;
   localStorage.removeItem('bb_token');
-  renderShellVisibility();
-  if (notify) showToast('Đã đăng xuất tài khoản.');
-}
-
-function renderShellVisibility() {
-  const authEl = document.getElementById('authScreen');
-  const donorEl = document.getElementById('donorAppShell');
-  const adminEl = document.getElementById('adminAppShell');
-  const adminNav = document.getElementById('adminNavPills');
-  const liveDot = document.getElementById('liveStatus');
-  const installBtn = document.getElementById('btnOpenInstallModal');
-  const logoutBtn = document.getElementById('btnLogout');
-  const roleBadge = document.getElementById('roleHeaderBadge');
-
-  authEl.style.display = 'none';
-  donorEl.style.display = 'none';
-  adminEl.style.display = 'none';
-  adminNav.style.display = 'none';
-  liveDot.style.display = 'none';
-  installBtn.style.display = 'none';
-  logoutBtn.style.display = 'none';
-
-  if (!state.role) {
-    authEl.style.display = 'flex';
-    roleBadge.textContent = 'App';
-    return;
+  if (state.sse) {
+    state.sse.close();
+    state.sse = null;
   }
-
-  liveDot.style.display = 'inline-flex';
-  logoutBtn.style.display = 'inline-flex';
-
-  if (state.role === 'donor') {
-    donorEl.style.display = 'block';
-    roleBadge.textContent = state.donor?.blood_type || 'Người hiến';
-  } else if (state.role === 'admin') {
-    adminEl.style.display = 'block';
-    adminNav.style.display = 'flex';
-    installBtn.style.display = 'inline-flex';
-    roleBadge.textContent = 'QTV';
-  }
+  if (notify) showToast('Đã đăng xuất khỏi hệ thống.', 'ok');
+  navigate('login');
 }
 
-// ==================== DONOR MOBILE PORTRAIT FLOW ====================
-
-function switchDonorSubTab(subName) {
-  state.donorSubTab = subName;
-  document.querySelectorAll('.donor-subpanel').forEach((el) => el.classList.remove('active'));
-  document.getElementById(`donor-sub-${subName}`)?.classList.add('active');
-  document.querySelectorAll('.donor-bottom-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.donorSub === subName);
-  });
+function rolePillHtml() {
+  if (state.role === 'admin') return '<span class="role-pill role-admin">QTV Bệnh viện</span>';
+  if (state.role === 'donor') return `<span class="role-pill role-kh">Người hiến (${esc(state.donor?.blood_type || '')})</span>`;
+  return '<span class="role-pill role-guest">Khách tra cứu</span>';
 }
 
-async function refreshDonorView() {
-  if (state.role !== 'donor' || !state.donor) return;
-  const me = await api('/api/auth/me');
-  state.donor = me.donor;
-  state.vapidPublicKey = me.vapidPublicKey;
-
-  if (state.hospitals.length === 0) {
-    const hData = await api('/api/hospitals');
-    state.hospitals = hData.hospitals || [];
-  }
-
-  renderDonorHome();
-  renderDonorProfileForm();
-  renderDonorHospitalsMobile();
-  await renderDonorInbox();
+function currentUserDisplay() {
+  if (state.role === 'admin') return `<b>${esc(state.admin?.full_name || 'Quản trị viên')}</b> (${esc(state.admin?.username || 'admin')})`;
+  if (state.role === 'donor') return `<b>${esc(state.donor?.full_name || 'Người hiến')}</b> (${esc(state.donor?.phone || '')})`;
+  return '<b>Khách tra cứu công khai</b>';
 }
 
-function renderDonorHome() {
-  const donor = state.donor;
-  const hero = document.getElementById('donorHeroCard');
-  const gpsDisplay = document.getElementById('gpsCoordsDisplay');
-  const gpsBadge = document.getElementById('gpsAccuracyBadge');
-  const pushBadge = document.getElementById('pushStatusBadge');
-
-  const elig = donor.eligibility;
-  const daysText = elig.daysSinceLast === null ? 'Chưa từng hiến' : `${elig.daysSinceLast} / 84 ngày`;
-
-  hero.innerHTML = `
-    <div class="donor-hero-top">
-      <div>
-        <div style="font-size: 0.76rem; opacity: 0.85; font-weight: 600;">THẺ HIẾN MÁU CÁ NHÂN</div>
-        <h2 style="margin: 2px 0 4px; font-size: 1.25rem;">${esc(donor.full_name)}</h2>
-        <div style="font-size: 0.84rem; opacity: 0.92;">
-          📞 ${esc(donor.phone)} • 📍 ${esc(donor.district || 'Chưa cập nhật')}
+function renderShell({ title, sub = '', showBack = true, actionsHtml = '', isMobileDonor = false }, contentHtml) {
+  const isGuest = state.role === 'guest';
+  document.getElementById('root').innerHTML = `
+    <div class="app-shell">
+      <div class="top-header">
+        <div class="brand-left">
+          <img src="/icons/icon-192.png" alt="BloodBridge" />
+          <div>
+            <div class="brand-title">HỆ THỐNG ĐIỀU PHỐI MÁU KHẨN CẤP BLOODBRIDGE MIS</div>
+            <div class="brand-sub">${currentUserDisplay()} ${rolePillHtml()}</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          ${!isGuest ? '<span id="liveStatus" class="live-pill">Live</span>' : ''}
+          ${showBack ? `<button class="btn btn-blue btn-sm" id="btnNavHome">⌂ Trang chủ</button>` : ''}
+          ${state.role === 'admin' ? `<button class="btn btn-accent btn-sm" id="btnOpenQrModal">📲 Tải ĐT</button>` : ''}
+          <button class="btn btn-gray btn-sm" id="btnNavHelp">❓ Trợ giúp</button>
+          <button class="btn btn-red btn-sm" id="btnLogoutGlobal">${isGuest ? 'Đăng nhập' : 'Đăng xuất'}</button>
         </div>
       </div>
-      <div class="blood-badge-lg">${esc(donor.blood_type)}</div>
-    </div>
+      ${showBack ? `
+      <div class="subpage-bar">
+        <div>
+          <div class="subpage-title">${esc(title)}</div>
+          ${sub ? `<div class="subpage-sub">${esc(sub)}</div>` : ''}
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">${actionsHtml}</div>
+      </div>` : ''}
+      <div class="main-scroll" id="mainScroll">
+        <div class="${isMobileDonor ? 'mobile-donor-wrap' : 'dash-container'}">${contentHtml}</div>
+      </div>
+    </div>`;
 
-    <div style="margin-top: 14px; background: rgba(15, 23, 42, 0.22); border-radius: 12px; padding: 10px 12px;">
-      <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; font-weight: 700;">
-        <span>Chu kỳ an toàn 84 ngày</span>
-        <span>${elig.eligible ? '✅ ĐỦ ĐIỀU KIỆN' : `⏳ CÒN ${elig.daysRemaining} NGÀY`}</span>
-      </div>
-      <div class="cooldown-track">
-        <div class="cooldown-fill ${elig.eligible ? '' : 'waiting'}" style="width: ${elig.progressPct}%;"></div>
-      </div>
-      <div style="display: flex; justify-content: space-between; font-size: 0.76rem; opacity: 0.9;">
-        <span>Đã qua: ${daysText}</span>
-        <span>Gần nhất: ${esc(donor.last_donation_date || 'Chưa có')}</span>
-      </div>
-    </div>
+  document.getElementById('btnNavHome')?.addEventListener('click', () => {
+    if (state.role === 'admin') navigate('dashboard');
+    else if (state.role === 'donor') navigate('donor_home');
+    else navigate('guest_hospitals');
+  });
+  document.getElementById('btnNavHelp')?.addEventListener('click', () => navigate('help'));
+  document.getElementById('btnOpenQrModal')?.addEventListener('click', openInstallModal);
+  document.getElementById('btnLogoutGlobal')?.addEventListener('click', () => doLogout(!isGuest));
+}
 
-    <div style="margin-top: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-      <span style="font-size: 0.84rem; font-weight: 600;">
-        ${donor.is_available ? '🟢 Đang bật nhận tin khẩn' : '⚪ Đang tạm nghỉ'}
-      </span>
-      <button id="btnToggleAvail" class="btn btn-sm" style="min-height: 36px; background: rgba(255,255,255,0.95); color: #0f172a; border: 0;">
-        ${donor.is_available ? 'Tạm nghỉ' : 'Bật Sẵn sàng'}
-      </button>
+// ==================== 1. SPLIT LOGIN VIEW ====================
+
+registerView('login', async () => {
+  const isWideDesktop = navigator.userAgent.includes('Electron') || window.innerWidth >= 900;
+  let activeRole = isWideDesktop ? 'admin' : 'donor';
+
+  document.getElementById('root').innerHTML = `
+    <div class="login-wrap">
+      <div class="login-card">
+        <div class="login-banner">
+          <img src="/icons/login-banner.png" alt="BloodBridge MIS" />
+          <div class="login-banner-caption">
+            <div style="font-size:16px;font-weight:800;margin-bottom:4px;">BloodBridge MIS</div>
+            <div style="font-size:12px;color:#dbeaf7;line-height:1.45;">
+              Kết nối người hiến máu đủ chu kỳ 84 ngày trong bán kính 5–10 km bằng định vị GPS &amp; thông báo đẩy tức thời.
+            </div>
+          </div>
+        </div>
+        <div class="login-form-box">
+          <div>
+            <h1 class="login-title">ĐĂNG NHẬP HỆ THỐNG</h1>
+            <div class="login-sub">Hệ thống Điều phối Nhóm máu Khẩn cấp theo Bán kính</div>
+            <div class="login-bar"></div>
+
+            <div class="tab-bar" style="justify-content:center;margin-bottom:12px;">
+              <button type="button" class="tab-btn ${activeRole === 'donor' ? 'active' : ''}" id="tabAuthDonor">📱 Người Hiến Máu</button>
+              <button type="button" class="tab-btn ${activeRole === 'admin' ? 'active' : ''}" id="tabAuthAdmin">🏥 Quản Trị Viên (QTV)</button>
+            </div>
+
+            <div class="field" style="margin-bottom:10px;">
+              <label>Chọn nhanh tài khoản mẫu (Demo)</label>
+              <select id="selQuick">
+                <option value="">-- Chọn nhanh để kiểm thử --</option>
+                <option value="admin|admin|admin123">QTV Bệnh viện (admin / admin123)</option>
+                <option value="donor|0901122001|123456">Người hiến O- Đủ ĐK (Nguyễn Minh Khang)</option>
+                <option value="donor|0901122003|123456">Người hiến O- Chờ 84d (Lê Hoàng Nam)</option>
+              </select>
+            </div>
+
+            <form id="loginForm">
+              <div class="field" style="margin-bottom:10px;">
+                <label id="lblLoginUser">${activeRole === 'admin' ? 'Tài khoản Quản trị viên (*)' : 'Số điện thoại (*)'}</label>
+                <input id="inpLoginUser" placeholder="${activeRole === 'admin' ? 'admin' : '0901122001'}" required />
+              </div>
+              <div class="field" style="margin-bottom:10px;">
+                <label>Mật khẩu (*)</label>
+                <input id="inpLoginPass" type="password" placeholder="Nhập mật khẩu" required />
+              </div>
+              <div id="loginErr" class="login-err"></div>
+              <button type="submit" class="btn btn-primary btn-lg btn-block" style="margin-top:6px;">
+                ĐĂNG NHẬP HỆ THỐNG
+              </button>
+            </form>
+
+            <div class="form-grid" style="margin-top:10px;">
+              <button type="button" id="btnOpenDonorRegister" class="btn btn-green btn-sm">📝 Đăng ký Người hiến</button>
+              <button type="button" id="btnGuestLookup" class="btn btn-outline btn-sm">🏥 Tra cứu Bệnh viện</button>
+            </div>
+          </div>
+
+          <div class="login-hint">
+            <strong>Tài khoản mặc định:</strong> QTV: <code>admin / admin123</code> • Người hiến: <code>0901122001 / 123456</code>
+          </div>
+        </div>
+      </div>
     </div>
   `;
 
-  document.getElementById('btnToggleAvail')?.addEventListener('click', async () => {
-    await api(`/api/donors/${donor.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ is_available: !donor.is_available })
-    });
-    await refreshDonorView();
-    showToast(donor.is_available ? 'Đã chuyển sang Tạm nghỉ.' : 'Đã bật Sẵn sàng nhận tin!');
+  function setAuthMode(role) {
+    activeRole = role;
+    document.getElementById('tabAuthDonor').classList.toggle('active', role === 'donor');
+    document.getElementById('tabAuthAdmin').classList.toggle('active', role === 'admin');
+    document.getElementById('lblLoginUser').textContent = role === 'admin' ? 'Tài khoản Quản trị viên (*)' : 'Số điện thoại (*)';
+    document.getElementById('inpLoginUser').placeholder = role === 'admin' ? 'admin' : '0901122001';
+    document.getElementById('loginErr').textContent = '';
+  }
+
+  document.getElementById('tabAuthDonor').addEventListener('click', () => setAuthMode('donor'));
+  document.getElementById('tabAuthAdmin').addEventListener('click', () => setAuthMode('admin'));
+
+  document.getElementById('selQuick').addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (!val) return;
+    const [r, u, p] = val.split('|');
+    setAuthMode(r);
+    document.getElementById('inpLoginUser').value = u;
+    document.getElementById('inpLoginPass').value = p;
   });
 
-  if (donor.lat != null && donor.lng != null) {
-    gpsDisplay.textContent = `${donor.lat.toFixed(5)}, ${donor.lng.toFixed(5)} (${donor.district || 'Đã lưu'})`;
-    gpsBadge.className = 'badge badge-green';
-    gpsBadge.textContent = 'Đã có GPS';
-  } else {
-    gpsDisplay.textContent = 'Chưa có tọa độ GPS';
-    gpsBadge.className = 'badge badge-amber';
-    gpsBadge.textContent = 'Cần định vị';
-  }
-
-  if (donor.push_enabled) {
-    pushBadge.className = 'badge badge-green';
-    pushBadge.textContent = `Đã bật (${donor.push_device_count} thiết bị)`;
-  } else {
-    pushBadge.className = 'badge badge-gray';
-    pushBadge.textContent = 'Chưa kích hoạt';
-  }
-}
-
-function renderDonorProfileForm() {
-  const d = state.donor;
-  document.getElementById('profName').value = d.full_name || '';
-  document.getElementById('profBlood').value = d.blood_type || 'O+';
-  document.getElementById('profLastDate').value = d.last_donation_date || '';
-  document.getElementById('profDistrict').value = d.district || '';
-}
-
-function renderDonorHospitalsMobile() {
-  const donor = state.donor;
-  const container = document.getElementById('nearbyHospitalsList');
-  const filterSelect = document.getElementById('donorHospitalProvinceFilter');
-  const provinces = [...new Set(state.hospitals.map((h) => h.province).filter(Boolean))];
-  const currentFilter = filterSelect.value;
-
-  filterSelect.innerHTML = [
-    '<option value="">Tất cả Tỉnh / Thành phố (gần nhất)</option>',
-    ...provinces.map((p) => `<option value="${esc(p)}" ${p === currentFilter ? 'selected' : ''}>${esc(p)}</option>`)
-  ].join('');
-
-  const hospitals = state.hospitals
-    .filter((h) => !currentFilter || h.province === currentFilter)
-    .map((h) => ({ ...h, dist: haversineKm(donor.lat, donor.lng, h.lat, h.lng) }))
-    .sort((a, b) => (a.dist ?? 999) - (b.dist ?? 999));
-
-  container.innerHTML = hospitals
-    .map((h) => {
-      const gmapUrl = `https://www.google.com/maps/dir/?api=1&destination=${h.lat},${h.lng}`;
-      const distBadge =
-        h.dist == null
-          ? '<span class="badge badge-gray">Chưa có GPS</span>'
-          : h.dist <= 5
-            ? `<span class="badge badge-green">📍 ${h.dist} km</span>`
-            : `<span class="badge badge-blue">📍 ${h.dist} km</span>`;
-      return `
-        <div class="hospital-mobile-card">
-          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 4px;">
-            <strong style="font-size: 0.96rem;">${esc(h.name)}</strong>
-            ${distBadge}
-          </div>
-          <div class="brand-sub" style="margin-bottom: 10px;">${esc(h.province || '')} • ${esc(h.address)}</div>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-            <a href="tel:${esc(h.hotline.replace(/\s+/g, ''))}" class="btn btn-sm">📞 ${esc(h.hotline)}</a>
-            <a href="${gmapUrl}" target="_blank" rel="noopener" class="btn btn-blue btn-sm">🗺️ Chỉ đường</a>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-}
-
-async function renderDonorInbox() {
-  const donor = state.donor;
-  const container = document.getElementById('donorInboxList');
-  const countBadge = document.getElementById('inboxCountBadge');
-  const navBadge = document.getElementById('donorAlertBadge');
-
-  const data = await api(`/api/donors/${donor.id}/inbox`);
-  const inbox = data.inbox || [];
-  const matchedActive = inbox.filter((item) => item.dispatch && item.alert.status === 'ACTIVE');
-
-  countBadge.textContent = `${matchedActive.length} tín hiệu khớp bạn`;
-  if (matchedActive.length > 0) {
-    navBadge.textContent = String(matchedActive.length);
-    navBadge.classList.add('show');
-  } else {
-    navBadge.classList.remove('show');
-  }
-
-  if (inbox.length === 0) {
-    container.innerHTML = '<div class="card"><p class="brand-sub" style="margin:0;">Hiện chưa có tín hiệu khẩn cấp nào quanh khu vực của bạn.</p></div>';
-    return;
-  }
-
-  container.innerHTML = inbox
-    .map(({ alert, dispatch, distance_km }) => {
-      const isMatched = Boolean(dispatch);
-      const isActive = alert.status === 'ACTIVE';
-      const gmapUrl = `https://www.google.com/maps/dir/?api=1&destination=${alert.hospital_lat},${alert.hospital_lng}`;
-      const compLabel = alert.component === 'platelet' ? 'Tiểu cầu' : 'Máu toàn phần';
-
-      let statusHtml = '';
-      if (!isMatched) {
-        statusHtml = `<span class="badge badge-gray">Ngoài phạm vi lọc của ca này (Cách ${distance_km ?? '?'} km)</span>`;
-      } else if (dispatch.response_status === 'ACCEPTED') {
-        statusHtml = `<span class="badge badge-green">✅ Đã nhận hiến (ETA ${dispatch.eta_minutes || 15} phút)</span>`;
-      } else if (dispatch.response_status === 'COMPLETED') {
-        statusHtml = `<span class="badge badge-blue">🎖️ Đã hoàn thành hiến máu</span>`;
-      } else if (dispatch.response_status === 'DECLINED') {
-        statusHtml = `<span class="badge badge-gray">Đã từ chối</span>`;
+  document.getElementById('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('loginErr');
+    errEl.textContent = '';
+    const u = document.getElementById('inpLoginUser').value.trim();
+    const p = document.getElementById('inpLoginPass').value;
+    try {
+      if (activeRole === 'admin') {
+        const res = await api('/api/auth/admin/login', { method: 'POST', body: JSON.stringify({ username: u, password: p }) });
+        setSession(res.token, 'admin', res.admin);
+        await refreshAdminBootstrap();
+        setupSSE();
+        showToast('Đăng nhập Quản trị viên thành công!');
+        navigate('dashboard');
       } else {
-        statusHtml = `<span class="badge badge-red pulse-badge">📩 CẦN BẠN PHẢN HỒI NGAY</span>`;
+        const res = await api('/api/auth/donor/login', { method: 'POST', body: JSON.stringify({ phone: u, password: p }) });
+        setSession(res.token, 'donor', res.donor);
+        await loadPublicHospitals();
+        setupSSE();
+        showToast(`Chào mừng ${res.donor.full_name}!`);
+        navigate('donor_home');
       }
+    } catch (err) {
+      errEl.textContent = err.message;
+    }
+  });
 
-      const actionsHtml =
-        isMatched && isActive && dispatch.response_status === 'PENDING'
-          ? `
-            <div style="display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 10px;">
-              <button class="btn btn-emerald btn-accept-dispatch" data-id="${dispatch.id}" data-eta="15">
-                ✅ Tôi sẵn sàng hiến (tới trong 15 phút)
-              </button>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                <button class="btn btn-decline-dispatch" data-id="${dispatch.id}">Không thể lúc này</button>
-                <a href="${gmapUrl}" target="_blank" rel="noopener" class="btn">🗺️ Chỉ đường</a>
+  document.getElementById('btnOpenDonorRegister').addEventListener('click', openDonorRegisterModal);
+  document.getElementById('btnGuestLookup').addEventListener('click', async () => {
+    state.role = 'guest';
+    await loadPublicHospitals();
+    navigate('guest_hospitals');
+  });
+});
+
+function openDonorRegisterModal() {
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal-box" style="width:540px;">
+        <div class="modal-head">
+          <h3>📝 Đăng ký Tài khoản Người hiến máu</h3>
+          <button class="btn btn-sm btn-red" id="btnCloseRegModal">✕</button>
+        </div>
+        <form id="regModalForm">
+          <div class="modal-body">
+            <div class="form-grid">
+              <div class="field col-span-2">
+                <label>Họ và tên (*)</label>
+                <input id="regName" placeholder="VD: Nguyễn Văn An" required />
+              </div>
+              <div class="field">
+                <label>Số điện thoại (*)</label>
+                <input id="regPhone" type="tel" placeholder="090xxxxxxx" required />
+              </div>
+              <div class="field">
+                <label>Mật khẩu (*)</label>
+                <input id="regPass" type="password" placeholder="Tối thiểu 4 ký tự" required />
+              </div>
+              <div class="field">
+                <label>Nhóm máu (*)</label>
+                <select id="regBlood">
+                  <option value="O-">O-</option><option value="O+" selected>O+</option>
+                  <option value="A-">A-</option><option value="A+">A+</option>
+                  <option value="B-">B-</option><option value="B+">B+</option>
+                  <option value="AB-">AB-</option><option value="AB+">AB+</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Ngày hiến gần nhất</label>
+                <input id="regLastDate" type="date" />
+              </div>
+              <div class="field">
+                <label>Quận / Tỉnh thành</label>
+                <input id="regDistrict" placeholder="VD: Quận 5, TP.HCM" />
+              </div>
+              <div class="field">
+                <label>Định vị GPS</label>
+                <button type="button" id="btnModalRegGps" class="btn btn-blue">📍 Lấy GPS hiện tại</button>
               </div>
             </div>
-          `
-          : `
-            <div style="margin-top: 10px;">
-              <a href="${gmapUrl}" target="_blank" rel="noopener" class="btn btn-block">🗺️ Mở Google Maps tới bệnh viện</a>
-            </div>
-          `;
-
-      return `
-        <div class="alert-card ${isActive ? 'critical' : 'fulfilled'}">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px;">
-            <span class="badge ${isActive ? 'badge-red' : 'badge-green'}">${isActive ? alert.urgency : 'ĐÃ ĐỦ MÁU'}</span>
-            <span class="badge badge-blue">📍 Cách ${distance_km ?? '?'} km</span>
+            <input type="hidden" id="regLat" />
+            <input type="hidden" id="regLng" />
+            <div id="regGpsNote" class="subpage-sub" style="margin-top:8px;">Chưa gắn tọa độ GPS (có thể cập nhật sau khi đăng nhập).</div>
           </div>
-          <div style="font-size: 1.02rem; font-weight: 800; margin-bottom: 2px;">Cần nhóm ${esc(alert.blood_type)} (${esc(compLabel)})</div>
-          <div style="font-size: 0.9rem; font-weight: 700;">${esc(alert.hospital_name)}</div>
-          <div class="brand-sub" style="margin-bottom: 8px;">${esc(alert.hospital_address)} • Cần ${alert.units_needed} đơn vị</div>
-          ${alert.patient_note ? `<div style="font-size: 0.84rem; background: var(--surface-muted); padding: 8px 10px; border-radius: 8px; margin-bottom: 8px;">${esc(alert.patient_note)}</div>` : ''}
-          <div>${statusHtml}</div>
-          ${actionsHtml}
-        </div>
-      `;
-    })
-    .join('');
+          <div class="modal-foot">
+            <button type="button" class="btn btn-outline" id="btnCancelRegModal">Hủy</button>
+            <button type="submit" class="btn btn-green">✓ Tạo tài khoản &amp; Đăng nhập</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
 
-  container.querySelectorAll('.btn-accept-dispatch').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api(`/api/dispatches/${btn.dataset.id}/respond`, {
+  document.getElementById('btnCloseRegModal').addEventListener('click', closeModal);
+  document.getElementById('btnCancelRegModal').addEventListener('click', closeModal);
+  document.getElementById('btnModalRegGps').addEventListener('click', async () => {
+    try {
+      const c = await requestBrowserGps();
+      document.getElementById('regLat').value = c.lat;
+      document.getElementById('regLng').value = c.lng;
+      document.getElementById('regGpsNote').textContent = `Đã lấy GPS: ${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`;
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
+
+  document.getElementById('regModalForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const latVal = document.getElementById('regLat').value;
+      const lngVal = document.getElementById('regLng').value;
+      const res = await api('/api/auth/donor/register', {
         method: 'POST',
-        body: JSON.stringify({ response_status: 'ACCEPTED', eta_minutes: Number(btn.dataset.eta) || 15 })
+        body: JSON.stringify({
+          full_name: document.getElementById('regName').value,
+          phone: document.getElementById('regPhone').value,
+          password: document.getElementById('regPass').value,
+          blood_type: document.getElementById('regBlood').value,
+          last_donation_date: document.getElementById('regLastDate').value || null,
+          district: document.getElementById('regDistrict').value || 'TP.HCM',
+          lat: latVal ? Number(latVal) : 10.759,
+          lng: lngVal ? Number(lngVal) : 106.665
+        })
       });
-      showToast('Cảm ơn bạn! Bệnh viện đã nhận được xác nhận của bạn.');
-      await refreshDonorView();
-    });
-  });
-
-  container.querySelectorAll('.btn-decline-dispatch').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api(`/api/dispatches/${btn.dataset.id}/respond`, {
-        method: 'POST',
-        body: JSON.stringify({ response_status: 'DECLINED' })
-      });
-      showToast('Đã ghi nhận phản hồi.');
-      await refreshDonorView();
-    });
-  });
-}
-
-function requestBrowserGps() {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) {
-      reject(new Error('Thiết bị không hỗ trợ định vị GPS'));
-      return;
+      closeModal();
+      setSession(res.token, 'donor', res.donor);
+      await loadPublicHospitals();
+      setupSSE();
+      showToast(`Đăng ký thành công! Chào mừng ${res.donor.full_name}.`);
+      navigate('donor_home');
+    } catch (err) {
+      showToast(err.message, 'err');
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }),
-      (err) => {
-        if (err.code === 1) reject(new Error('Bạn chưa cấp quyền Vị trí (GPS). Hãy bật Vị trí cho app/trình duyệt.'));
-        else reject(new Error('Không thể lấy tín hiệu GPS lúc này.'));
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
-    );
   });
 }
 
-async function handleUpdateDonorGps() {
-  if (!state.donor) return;
-  const btn = document.getElementById('btnUpdateGps');
-  btn.disabled = true;
-  btn.textContent = '⏳ Đang lấy tọa độ GPS...';
-  try {
-    const coords = await requestBrowserGps();
-    await api(`/api/donors/${state.donor.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        lat: coords.lat,
-        lng: coords.lng,
-        district: `GPS thực tế (±${Math.round(coords.accuracy)}m)`
-      })
-    });
-    await refreshDonorView();
-    showToast(`Đã cập nhật GPS: ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`);
-  } catch (err) {
-    showToast(err.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '📍 Cập nhật Vị trí GPS Thực tế';
-  }
-}
-
-async function handleEnablePush() {
-  if (!state.donor) return;
-  if (!window.isSecureContext) {
-    showToast('Cần mở bằng HTTPS (Render hoặc APK) để bật Thông báo đẩy!');
-    return;
-  }
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-    showToast('Trình duyệt này chưa hỗ trợ Web Push.');
-    return;
-  }
-
-  try {
-    const permission = await Notification.requestPermission();
-    if (permission !== 'granted') {
-      showToast('Bạn chưa cho phép quyền Thông báo.');
-      return;
-    }
-
-    const reg = state.swRegistration || (await navigator.serviceWorker.ready);
-    let sub = await reg.pushManager.getSubscription();
-    if (!sub) {
-      sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(state.vapidPublicKey)
-      });
-    }
-
-    const ua = navigator.userAgent.includes('Mobile') ? 'Điện thoại' : 'Máy tính';
-    await api('/api/push/subscribe', {
-      method: 'POST',
-      body: JSON.stringify({
-        donor_id: state.donor.id,
-        subscription: sub.toJSON(),
-        device_label: `${ua} (${navigator.platform || 'App'})`
-      })
-    });
-    await refreshDonorView();
-    showToast('Đã bật Thông báo Đẩy thành công!');
-  } catch (err) {
-    showToast(`Lỗi bật Push: ${err.message}`);
-  }
-}
-
-async function handleTestPush() {
-  if (!state.donor) return;
-  try {
-    const res = await api('/api/push/test', {
-      method: 'POST',
-      body: JSON.stringify({ donor_id: state.donor.id })
-    });
-    showToast(res.pushResult.sent > 0 ? 'Đã gửi Push Notification thật tới điện thoại!' : 'Đã gửi tin thử trong app.');
-  } catch (err) {
-    showToast(err.message);
-  }
-}
-
-// ==================== ADMIN QTV HOSPITAL & MIS PORTAL ====================
-
-function switchAdminTab(tabName) {
-  state.adminTab = tabName;
-  document.querySelectorAll('#adminAppShell .tab-panel').forEach((el) => el.classList.remove('active'));
-  document.getElementById(`panel-${tabName}`)?.classList.add('active');
-  document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.adminTab === tabName);
-  });
-
-  if (tabName === 'dispatch') {
-    setTimeout(() => {
-      initOrUpdateMap();
-      if (state.map) state.map.invalidateSize();
-    }, 60);
-  } else if (tabName === 'mis') {
-    loadAnalytics();
-  }
-}
+// ==================== 2. ADMIN QTV DASHBOARD & WORKBENCH ====================
 
 async function refreshAdminBootstrap() {
   if (state.role !== 'admin') return;
-  const data = await api('/api/bootstrap');
-  state.bootstrap = data;
-  state.hospitals = data.hospitals || [];
-
-  const alerts = data.alerts || [];
-  if (!state.selectedAlertId || (state.selectedAlertId !== 'PREVIEW' && !alerts.some((a) => a.id === state.selectedAlertId))) {
-    state.selectedAlertId = alerts[0]?.id ?? 'PREVIEW';
-  }
-
-  renderHospitalSelect();
-  renderAlertSelect();
-  await refreshPreview();
-  if (state.adminTab === 'mis') {
-    await loadAnalytics();
+  const [boot, analytics] = await Promise.all([api('/api/bootstrap'), api('/api/analytics')]);
+  state.bootstrap = boot;
+  state.analytics = analytics;
+  state.hospitals = boot.hospitals || [];
+  state.provinces = boot.provinces || [];
+  if (!state.selectedAlertId || (state.selectedAlertId !== 'PREVIEW' && !boot.alerts.some((a) => a.id === state.selectedAlertId))) {
+    state.selectedAlertId = boot.alerts[0]?.id ?? 'PREVIEW';
   }
 }
 
-function renderBloodButtons() {
+registerView('dashboard', async () => {
+  if (state.role !== 'admin') return navigate('login');
+  if (!state.bootstrap) await refreshAdminBootstrap();
+  const k = state.analytics.kpis;
+  const provCount = state.provinces.length;
+  const hospCount = state.hospitals.length;
+
+  const content = `
+    <div class="kpi-row">
+      <div class="kpi-card clickable" data-go="donors" style="border-left-color: var(--primary);">
+        <div class="kpi-label">Tổng Người hiến</div>
+        <div class="kpi-val">${k.totalDonors}</div>
+        <div class="kpi-sub">Click để quản lý CSDL</div>
+      </div>
+      <div class="kpi-card clickable" data-go="donors" style="border-left-color: var(--green);">
+        <div class="kpi-label">Sẵn sàng (≥ 84d)</div>
+        <div class="kpi-val" style="color:var(--green);">${k.eligibleDonors}</div>
+        <div class="kpi-sub">${k.eligibilityRatePct}% tổng nguồn máu</div>
+      </div>
+      <div class="kpi-card clickable" data-go="donors" style="border-left-color: var(--accent);">
+        <div class="kpi-label">Hồi phục (&lt; 84d)</div>
+        <div class="kpi-val" style="color:var(--accent);">${k.cooldownDonors}</div>
+        <div class="kpi-sub">Đang tạm khóa an toàn</div>
+      </div>
+      <div class="kpi-card clickable" data-go="hospitals" style="border-left-color: var(--primary2);">
+        <div class="kpi-label">Mạng lưới Bệnh viện</div>
+        <div class="kpi-val" style="color:var(--primary2);">${hospCount}</div>
+        <div class="kpi-sub">Phủ ${provCount} Tỉnh / Thành</div>
+      </div>
+      <div class="kpi-card clickable" data-go="dispatch" style="border-left-color: var(--red);">
+        <div class="kpi-label">Ca khẩn đang mở</div>
+        <div class="kpi-val" style="color:var(--red);">${k.activeAlerts}</div>
+        <div class="kpi-sub">Tổng đã phát: ${k.totalAlerts}</div>
+      </div>
+      <div class="kpi-card clickable" data-go="analytics" style="border-left-color: var(--gray);">
+        <div class="kpi-label">Thiết bị Push / Chấp nhận</div>
+        <div class="kpi-val">${k.pushReadyDonors} / ${k.responseAcceptRatePct}%</div>
+        <div class="kpi-sub">ETA TB: ${k.avgEtaMinutes ?? '—'} phút</div>
+      </div>
+    </div>
+
+    <div class="menu-grid">
+      <div class="menu-card" style="border-top-color: var(--red);">
+        <h3 class="menu-card-title">🚨 Điều phối Khẩn cấp &amp; Bản đồ GIS</h3>
+        <div class="menu-btn-stack">
+          <button class="btn btn-red" id="goDispatch">🚑 Phát tín hiệu &amp; Bản đồ Radar theo Vùng</button>
+          <button class="btn btn-outline" id="goDispatchPreview">📋 Xem Phễu lọc 4 tầng theo Tỉnh / BV</button>
+        </div>
+      </div>
+
+      <div class="menu-card" style="border-top-color: var(--primary);">
+        <h3 class="menu-card-title">👥 Quản trị Hồ sơ Người hiến (Master-Detail)</h3>
+        <div class="menu-btn-stack">
+          <button class="btn btn-primary" id="goDonors">🗄️ Danh sách &amp; Cập nhật Chu kỳ 84 ngày</button>
+          <button class="btn btn-green" id="goNewDonor">➕ Thêm mới Hồ sơ Người hiến</button>
+        </div>
+      </div>
+
+      <div class="menu-card" style="border-top-color: var(--accent);">
+        <h3 class="menu-card-title">🏥 Bệnh viện &amp; Phân tích MIS / In Báo cáo</h3>
+        <div class="menu-cat-grid">
+          <button class="btn btn-blue" id="goHospitals">🏥 Bệnh viện (${hospCount})</button>
+          <button class="btn btn-accent" id="goAnalytics">📊 Biểu đồ BI</button>
+          <button class="btn btn-outline span-2" id="goPrintSummary">🖨️ In Báo cáo Tổng hợp MIS (A4)</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  renderShell({ title: 'Bảng điều khiển Quản trị viên', showBack: false }, content);
+
+  document.querySelectorAll('[data-go]').forEach((el) => {
+    el.addEventListener('click', () => navigate(el.dataset.go));
+  });
+  document.getElementById('goDispatch').addEventListener('click', () => navigate('dispatch'));
+  document.getElementById('goDispatchPreview').addEventListener('click', () => {
+    state.selectedAlertId = 'PREVIEW';
+    navigate('dispatch');
+  });
+  document.getElementById('goDonors').addEventListener('click', () => navigate('donors'));
+  document.getElementById('goNewDonor').addEventListener('click', () => {
+    state.donorCrud.isNew = true;
+    state.donorCrud.dirty = true;
+    state.donorCrud.selectedId = null;
+    navigate('donors');
+  });
+  document.getElementById('goHospitals').addEventListener('click', () => navigate('hospitals'));
+  document.getElementById('goAnalytics').addEventListener('click', () => navigate('analytics'));
+  document.getElementById('goPrintSummary').addEventListener('click', () => printMisReport());
+});
+
+// ==================== 3. DISPATCH WORKBENCH + GIS RADAR MAP ====================
+
+registerView('dispatch', async () => {
+  if (state.role !== 'admin') return navigate('login');
+  if (!state.bootstrap) await refreshAdminBootstrap();
+
+  const content = `
+    <div class="split-itinerary">
+      <!-- Left: Parameter Draft Workbench -->
+      <div class="card">
+        <div class="card-title">
+          <span>🚑 Tham số Phát Tín hiệu Khẩn</span>
+          <span id="dirtyBadge" class="badge badge-orange">Bản nháp DSS</span>
+        </div>
+
+        <form id="alertForm">
+          <div class="field" style="margin-bottom:9px;">
+            <label>1. Chọn Vùng (Tỉnh / Thành phố) (*)</label>
+            <select id="alertProvinceSelect"></select>
+          </div>
+
+          <div class="field" style="margin-bottom:9px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <label>2. Chọn Bệnh viện tại khu vực (*)</label>
+              <button type="button" id="btnQuickAddHosp" class="btn btn-sm btn-outline" style="padding:2px 8px;">+ Thêm BV</button>
+            </div>
+            <select id="alertHospitalSelect"></select>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:10px;">
+            <label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input type="checkbox" id="useCustomOrigin" ${state.customOrigin.enabled ? 'checked' : ''} />
+              Chấm điểm cấp cứu trên bản đồ
+            </label>
+            <button type="button" id="btnUseMyGpsAsOrigin" class="btn btn-sm btn-outline">📍 GPS tôi</button>
+          </div>
+          <div id="customOriginLabel" class="subpage-sub" style="display:${state.customOrigin.enabled ? 'block' : 'none'};color:var(--primary2);font-weight:700;margin-bottom:8px;"></div>
+
+          <div class="field" style="margin-bottom:9px;">
+            <label>Nhóm máu cần gấp (*)</label>
+            <div id="alertBloodGrid" class="blood-grid"></div>
+          </div>
+
+          <div class="form-grid" style="margin-bottom:9px;">
+            <div class="field">
+              <label>Chế phẩm máu</label>
+              <select id="alertComponent">
+                <option value="whole_blood" ${state.alertComponent === 'whole_blood' ? 'selected' : ''}>Hồng cầu / Toàn phần</option>
+                <option value="platelet" ${state.alertComponent === 'platelet' ? 'selected' : ''}>Tiểu cầu</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Chế độ lọc</label>
+              <select id="alertMatchMode">
+                <option value="exact" ${state.alertMatchMode === 'exact' ? 'selected' : ''}>Đúng nhóm (Exact)</option>
+                <option value="compatible" ${state.alertMatchMode === 'compatible' ? 'selected' : ''}>Tương thích</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Số đơn vị cần</label>
+              <input id="alertUnits" type="number" min="1" max="50" value="${state.alertUnits}" />
+            </div>
+            <div class="field">
+              <label>Mức độ</label>
+              <select id="alertUrgency">
+                <option value="CRITICAL" ${state.alertUrgency === 'CRITICAL' ? 'selected' : ''}>KHẨN CẤP</option>
+                <option value="HIGH" ${state.alertUrgency === 'HIGH' ? 'selected' : ''}>CAO</option>
+                <option value="NORMAL" ${state.alertUrgency === 'NORMAL' ? 'selected' : ''}>DỰ PHÒNG</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field" style="margin-bottom:9px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <label>Bán kính tìm kiếm: <strong id="radiusValLabel" style="color:var(--red);">${state.alertRadius} km</strong></label>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-sm btn-outline radius-preset" data-km="5">5 km</button>
+                <button type="button" class="btn btn-sm btn-outline radius-preset" data-km="10">10 km</button>
+                <button type="button" class="btn btn-sm btn-outline radius-preset" data-km="15">15 km</button>
+              </div>
+            </div>
+            <input id="alertRadius" type="range" min="1" max="20" step="0.5" value="${state.alertRadius}" style="accent-color:var(--red);padding:0;border:0;" />
+          </div>
+
+          <div class="field" style="margin-bottom:10px;">
+            <label>Ghi chú ca bệnh</label>
+            <input id="alertNote" value="${esc(state.alertNote)}" placeholder="VD: Khoa Cấp cứu A1 - Cần gấp trước 15h" />
+          </div>
+
+          <div id="dssPreviewBox" class="login-hint" style="margin-bottom:10px;">Đang tính phễu lọc...</div>
+
+          <button type="submit" id="btnSendAlert" class="btn btn-red btn-lg btn-block">
+            🚨 PHÁT TÍN HIỆU KHẨN &amp; GỬI THÔNG BÁO
+          </button>
+        </form>
+      </div>
+
+      <!-- Right Stack: Radar Map + Province/Hospital Audit Funnel -->
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div class="card">
+          <div class="card-title">
+            <span>🗺️ Bản đồ Radar Định vị Bán kính (GIS)</span>
+            <span id="mapSummaryBadge" class="badge badge-blue">Sẵn sàng</span>
+          </div>
+          <div id="radarMap"></div>
+          <div class="map-legend">
+            <span class="legend-item"><span class="dot" style="background:#C0392B;"></span> Bệnh viện tâm</span>
+            <span class="legend-item"><span class="dot" style="background:#2E8B57;"></span> Đủ ĐK &amp; Khớp</span>
+            <span class="legend-item"><span class="dot" style="background:#F28C28;"></span> Đang hồi phục (&lt; 84d)</span>
+            <span class="legend-item"><span class="dot" style="background:#68737F;"></span> Ngoài bán kính / Khác nhóm</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>📋 Phễu Lọc &amp; Trạng thái Điều phối Ca Khẩn cấp</span>
+            <button type="button" id="btnPrintDispatch" class="btn btn-sm btn-outline">🖨️ In Phiếu A4</button>
+          </div>
+          <div class="filter-bar">
+            <select id="detailProvinceFilter" style="flex:1;min-width:150px;"></select>
+            <select id="detailHospitalFilter" style="flex:1;min-width:180px;"></select>
+            <select id="alertDetailSelect" style="flex:1.4;min-width:210px;"></select>
+          </div>
+          <div id="selectedAlertDetail"></div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  renderShell({
+    title: 'Điều phối Khẩn cấp & Bản đồ Radar',
+    sub: 'Chọn Vùng/Tỉnh và Bệnh viện để lọc người hiến đủ 84 ngày trong bán kính và gửi thông báo đẩy'
+  }, content);
+
+  renderProvinceAndHospitalSelects();
+  renderDispatchBloodButtons();
+  renderAlertSelect();
+  await refreshDispatchPreview();
+
+  // Bindings
+  document.getElementById('alertProvinceSelect').addEventListener('change', (e) => {
+    state.selectedProvince = e.target.value;
+    state.detailProvince = e.target.value;
+    state.detailHospitalId = 'ALL';
+    renderProvinceAndHospitalSelects();
+    refreshDispatchPreview();
+    renderAlertSelect();
+  });
+
+  document.getElementById('alertHospitalSelect').addEventListener('change', (e) => {
+    state.selectedHospitalId = Number(e.target.value);
+    state.detailHospitalId = String(state.selectedHospitalId);
+    refreshDispatchPreview();
+    renderAlertSelect();
+  });
+
+  ['alertComponent', 'alertMatchMode', 'alertUnits', 'alertUrgency', 'alertRadius', 'alertNote'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', () => {
+      state.alertComponent = document.getElementById('alertComponent').value;
+      state.alertMatchMode = document.getElementById('alertMatchMode').value;
+      state.alertUnits = Number(document.getElementById('alertUnits').value || 1);
+      state.alertUrgency = document.getElementById('alertUrgency').value;
+      state.alertRadius = Number(document.getElementById('alertRadius').value || 5);
+      state.alertNote = document.getElementById('alertNote').value;
+      refreshDispatchPreview();
+    });
+  });
+
+  document.querySelectorAll('.radius-preset').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.alertRadius = Number(btn.dataset.km);
+      document.getElementById('alertRadius').value = state.alertRadius;
+      refreshDispatchPreview();
+    });
+  });
+
+  document.getElementById('useCustomOrigin').addEventListener('change', (e) => {
+    state.customOrigin.enabled = e.target.checked;
+    const lbl = document.getElementById('customOriginLabel');
+    if (e.target.checked) {
+      const h = state.hospitals.find((x) => x.id === state.selectedHospitalId);
+      if (!state.customOrigin.lat && h) {
+        state.customOrigin.lat = h.lat;
+        state.customOrigin.lng = h.lng;
+      }
+      lbl.style.display = 'block';
+      lbl.textContent = `Click bản đồ để đặt tâm: ${state.customOrigin.lat?.toFixed(4)}, ${state.customOrigin.lng?.toFixed(4)}`;
+    } else {
+      lbl.style.display = 'none';
+    }
+    refreshDispatchPreview();
+  });
+
+  document.getElementById('btnUseMyGpsAsOrigin').addEventListener('click', async () => {
+    try {
+      const c = await requestBrowserGps();
+      state.customOrigin = { enabled: true, lat: c.lat, lng: c.lng };
+      document.getElementById('useCustomOrigin').checked = true;
+      const lbl = document.getElementById('customOriginLabel');
+      lbl.style.display = 'block';
+      lbl.textContent = `Tâm GPS hiện tại: ${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`;
+      refreshDispatchPreview();
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
+
+  document.getElementById('btnQuickAddHosp').addEventListener('click', () => {
+    state.hospCrud.isNew = true;
+    state.hospCrud.dirty = true;
+    state.hospCrud.selectedId = null;
+    navigate('hospitals');
+  });
+
+  document.getElementById('alertForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btnSendAlert');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/alerts', {
+        method: 'POST',
+        body: JSON.stringify({
+          hospital_id: state.selectedHospitalId,
+          custom_lat: state.customOrigin.enabled ? state.customOrigin.lat : null,
+          custom_lng: state.customOrigin.enabled ? state.customOrigin.lng : null,
+          blood_type: state.selectedBloodType,
+          component: state.alertComponent,
+          match_mode: state.alertMatchMode,
+          units_needed: state.alertUnits,
+          urgency: state.alertUrgency,
+          radius_km: state.alertRadius,
+          patient_note: state.alertNote
+        })
+      });
+      state.selectedAlertId = res.alert.id;
+      await refreshAdminBootstrap();
+      renderAlertSelect();
+      showToast(`Đã phát tín hiệu #${res.alert.id} tới ${res.matched.length} người hiến (Web Push: ${res.webPushSent}).`, 'ok');
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('detailProvinceFilter').addEventListener('change', (e) => {
+    state.detailProvince = e.target.value;
+    state.detailHospitalId = 'ALL';
+    if (state.detailProvince !== 'ALL') {
+      state.selectedProvince = state.detailProvince;
+      renderProvinceAndHospitalSelects();
+      refreshDispatchPreview();
+    }
+    renderAlertSelect();
+  });
+
+  document.getElementById('detailHospitalFilter').addEventListener('change', (e) => {
+    state.detailHospitalId = e.target.value;
+    if (state.detailHospitalId !== 'ALL') {
+      const h = state.hospitals.find((x) => String(x.id) === String(state.detailHospitalId));
+      if (h) {
+        state.selectedProvince = h.province;
+        state.selectedHospitalId = h.id;
+        renderProvinceAndHospitalSelects();
+        refreshDispatchPreview();
+      }
+    }
+    renderAlertSelect();
+  });
+
+  document.getElementById('alertDetailSelect').addEventListener('change', (e) => {
+    const val = e.target.value;
+    state.selectedAlertId = val === 'PREVIEW' ? 'PREVIEW' : Number(val);
+    renderSelectedAlertDetail();
+  });
+
+  document.getElementById('btnPrintDispatch').addEventListener('click', () => printCurrentDispatch());
+});
+
+function renderDispatchBloodButtons() {
   const grid = document.getElementById('alertBloodGrid');
+  if (!grid) return;
   const types = state.bootstrap?.bloodTypes || ['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'];
   grid.innerHTML = types
-    .map(
-      (bt) => `<button type="button" class="blood-chip ${bt === state.selectedBloodType ? 'active' : ''}" data-bt="${bt}">${bt}</button>`
-    )
+    .map((bt) => `<button type="button" class="blood-chip ${bt === state.selectedBloodType ? 'active' : ''}" data-bt="${bt}">${bt}</button>`)
     .join('');
-
   grid.querySelectorAll('.blood-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.selectedBloodType = btn.dataset.bt;
-      renderBloodButtons();
-      refreshPreview();
+      renderDispatchBloodButtons();
+      refreshDispatchPreview();
     });
   });
 }
 
-function renderHospitalSelect() {
-  const provSelect = document.getElementById('alertProvinceSelect');
-  const hospSelect = document.getElementById('alertHospitalSelect');
-  const hospitals = state.bootstrap?.hospitals || [];
-  const provinces = state.bootstrap?.provinces || [...new Set(hospitals.map((h) => h.province).filter(Boolean))];
+function renderProvinceAndHospitalSelects() {
+  const provSel = document.getElementById('alertProvinceSelect');
+  const hospSel = document.getElementById('alertHospitalSelect');
+  if (!provSel || !hospSel) return;
 
-  if (state.selectedProvince && state.selectedProvince !== 'ALL' && !provinces.includes(state.selectedProvince)) {
+  const provinces = state.provinces || [];
+  if (state.selectedProvince !== 'ALL' && !provinces.includes(state.selectedProvince)) {
     state.selectedProvince = provinces[0] || 'ALL';
   }
 
-  provSelect.innerHTML = [
-    `<option value="ALL" ${state.selectedProvince === 'ALL' ? 'selected' : ''}>Tất cả Tỉnh / Thành phố (${hospitals.length} BV)</option>`,
+  provSel.innerHTML = [
+    `<option value="ALL" ${state.selectedProvince === 'ALL' ? 'selected' : ''}>Tất cả Tỉnh / Thành (${state.hospitals.length} BV)</option>`,
     ...provinces.map((p) => {
-      const count = hospitals.filter((h) => h.province === p).length;
-      return `<option value="${esc(p)}" ${state.selectedProvince === p ? 'selected' : ''}>${esc(p)} (${count} BV)</option>`;
+      const cnt = state.hospitals.filter((h) => h.province === p).length;
+      return `<option value="${esc(p)}" ${state.selectedProvince === p ? 'selected' : ''}>${esc(p)} (${cnt} BV)</option>`;
     })
   ].join('');
 
-  const filteredHospitals =
-    state.selectedProvince === 'ALL'
-      ? hospitals
-      : hospitals.filter((h) => h.province === state.selectedProvince);
-
-  const currentVal = hospSelect.value;
-  hospSelect.innerHTML = filteredHospitals
-    .map((h) => `<option value="${h.id}">${esc(h.name)} (${esc(h.district)}${state.selectedProvince === 'ALL' ? ` - ${esc(h.province)}` : ''})</option>`)
-    .join('');
-
-  if (currentVal && filteredHospitals.some((h) => String(h.id) === currentVal)) {
-    hospSelect.value = currentVal;
-  } else if (filteredHospitals.length > 0) {
-    hospSelect.value = String(filteredHospitals[0].id);
+  const scoped = state.selectedProvince === 'ALL' ? state.hospitals : state.hospitals.filter((h) => h.province === state.selectedProvince);
+  if (!scoped.some((h) => h.id === state.selectedHospitalId)) {
+    state.selectedHospitalId = scoped[0]?.id || 1;
   }
-  renderBloodButtons();
+
+  hospSel.innerHTML = scoped
+    .map((h) => `<option value="${h.id}" ${h.id === state.selectedHospitalId ? 'selected' : ''}>${esc(h.name)} (${esc(h.district)})</option>`)
+    .join('');
 }
 
-async function refreshPreview() {
-  if (state.role !== 'admin' || !state.bootstrap) return;
-  const hospitalId = Number(document.getElementById('alertHospitalSelect').value || 1);
-  const component = document.getElementById('alertComponent').value;
-  const matchMode = document.getElementById('alertMatchMode').value;
-  const radiusKm = Number(document.getElementById('alertRadius').value || 5);
-
-  document.getElementById('radiusValLabel').textContent = `${radiusKm} km`;
+async function refreshDispatchPreview() {
+  if (state.view !== 'dispatch' || !state.bootstrap) return;
+  const lbl = document.getElementById('radiusValLabel');
+  if (lbl) lbl.textContent = `${state.alertRadius} km`;
 
   const preview = await api('/api/alerts/preview', {
     method: 'POST',
     body: JSON.stringify({
-      hospital_id: hospitalId,
+      hospital_id: state.selectedHospitalId,
       blood_type: state.selectedBloodType,
-      component,
-      match_mode: matchMode,
-      radius_km: radiusKm,
+      component: state.alertComponent,
+      match_mode: state.alertMatchMode,
+      radius_km: state.alertRadius,
       custom_lat: state.customOrigin.enabled ? state.customOrigin.lat : null,
       custom_lng: state.customOrigin.enabled ? state.customOrigin.lng : null
     })
@@ -644,27 +919,26 @@ async function refreshPreview() {
 
   const { funnel, matched } = preview;
   const previewBox = document.getElementById('dssPreviewBox');
-  const previewNames = matched
-    .slice(0, 4)
-    .map((m) => `${esc(m.full_name)} (${m.blood_type}, ${m.distance_km} km)`)
-    .join(' • ');
-
-  previewBox.className = `notice-box ${matched.length > 0 ? 'notice-blue' : 'notice-amber'}`;
-  previewBox.innerHTML = `
-    <strong>Phễu lọc DSS (${esc(state.selectedBloodType)} • ${radiusKm} km):</strong><br/>
-    Kiểm tra <strong>${funnel.total_checked}</strong> hồ sơ →
-    Khớp máu: <strong>${funnel.blood_matched_count}</strong> →
-    Đủ 84 ngày: <strong>${funnel.eligible_count}</strong> →
-    <strong style="color: var(--primary-dark);">Trong bán kính: ${funnel.radius_matched_count} người</strong>
-    ${matched.length > 0 ? `<div class="brand-sub" style="margin-top: 4px; color: #1e3a8a;">Sẽ gửi tin tới: ${previewNames}${matched.length > 4 ? ` và ${matched.length - 4} người khác` : ''}</div>` : ''}
-  `;
-
-  document.getElementById('mapSummaryBadge').textContent = `${matched.length} ứng viên trong ${radiusKm} km`;
-  document.getElementById('mapSummaryBadge').className = `badge ${matched.length > 0 ? 'badge-green' : 'badge-amber'}`;
-
-  if (state.adminTab === 'dispatch') {
-    initOrUpdateMap();
+  const dirtyBadge = document.getElementById('dirtyBadge');
+  if (dirtyBadge) {
+    dirtyBadge.textContent = `Bản nháp DSS • ${matched.length} ứng viên`;
   }
+  if (previewBox) {
+    const names = matched.slice(0, 3).map((m) => `${esc(m.full_name)} (${m.distance_km} km)`).join(' • ');
+    previewBox.innerHTML = `
+      <strong>Phễu DSS (${esc(state.selectedBloodType)} • ${state.alertRadius} km):</strong>
+      Kiểm tra <b>${funnel.total_checked}</b> → Khớp máu <b>${funnel.blood_matched_count}</b> → Đủ 84d <b>${funnel.eligible_count}</b> → <b style="color:var(--red);">Trong bán kính: ${funnel.radius_matched_count} người</b>
+      ${names ? `<div style="margin-top:3px;color:var(--primary);">${names}${matched.length > 3 ? ` +${matched.length - 3} người khác` : ''}</div>` : ''}
+    `;
+  }
+
+  const mapBadge = document.getElementById('mapSummaryBadge');
+  if (mapBadge) {
+    mapBadge.textContent = `${matched.length} ứng viên trong ${state.alertRadius} km`;
+    mapBadge.className = `badge ${matched.length > 0 ? 'badge-green' : 'badge-orange'}`;
+  }
+
+  initOrUpdateMap();
   if (state.selectedAlertId === 'PREVIEW') {
     renderSelectedAlertDetail();
   }
@@ -676,7 +950,7 @@ function initOrUpdateMap() {
   if (!mapEl) return;
 
   const { hospital, matched, excluded } = state.preview;
-  const radiusKm = Number(document.getElementById('alertRadius').value || 5);
+  const radiusKm = state.alertRadius;
 
   if (!state.map) {
     state.map = L.map('radarMap', { zoomControl: true }).setView([hospital.lat, hospital.lng], 13);
@@ -684,24 +958,25 @@ function initOrUpdateMap() {
       maxZoom: 19,
       attribution: '&copy; OpenStreetMap'
     });
-    state.mapLayers.tile.on('tileerror', () => {});
+    state.mapLayers.tile.on('tileerror', () => {
+      state.tileErrors += 1;
+      if (state.tileErrors >= 3 && !state.tileFallbackNotified) {
+        state.tileFallbackNotified = true;
+        showToast('Đang dùng lưới Radar nội bộ (nền bản đồ ngoại tuyến).', 'ok');
+      }
+    });
     state.mapLayers.tile.addTo(state.map);
     state.mapLayers.donorLayer = L.layerGroup().addTo(state.map);
 
     state.map.on('click', (e) => {
-      const addBoxOpen = document.getElementById('addHospitalBox')?.style.display !== 'none';
-      if (addBoxOpen) {
-        document.getElementById('newHospLat').value = e.latlng.lat.toFixed(5);
-        document.getElementById('newHospLng').value = e.latlng.lng.toFixed(5);
-        showToast('Đã lấy tọa độ từ bản đồ cho Bệnh viện mới!');
-        return;
-      }
-      if (!document.getElementById('useCustomOrigin').checked) return;
+      if (!document.getElementById('useCustomOrigin')?.checked) return;
       state.customOrigin = { enabled: true, lat: e.latlng.lat, lng: e.latlng.lng };
-      const label = document.getElementById('customOriginLabel');
-      label.style.display = 'block';
-      label.textContent = `Điểm cấp cứu tùy chỉnh: ${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}`;
-      refreshPreview();
+      const lbl = document.getElementById('customOriginLabel');
+      if (lbl) {
+        lbl.style.display = 'block';
+        lbl.textContent = `Điểm cấp cứu tùy chỉnh: ${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}`;
+      }
+      refreshDispatchPreview();
     });
   }
 
@@ -711,35 +986,35 @@ function initOrUpdateMap() {
 
   state.mapLayers.circle = L.circle([hospital.lat, hospital.lng], {
     radius: radiusKm * 1000,
-    color: '#dc2626',
+    color: '#C0392B',
     weight: 2,
     dashArray: '6 5',
-    fillColor: '#ef4444',
-    fillOpacity: 0.12
+    fillColor: '#C0392B',
+    fillOpacity: 0.1
   }).addTo(state.map);
 
   const hospIcon = L.divIcon({
     className: '',
-    html: `<div style="width:28px;height:28px;border-radius:50%;background:#dc2626;color:#fff;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:14px;">+</div>`,
+    html: `<div style="width:28px;height:28px;border-radius:50%;background:#C0392B;color:#fff;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:15px;">+</div>`,
     iconSize: [28, 28],
     iconAnchor: [14, 14]
   });
 
   state.mapLayers.hospitalMarker = L.marker([hospital.lat, hospital.lng], { icon: hospIcon })
     .addTo(state.map)
-    .bindPopup(`<strong>${esc(hospital.name)}</strong><br/>Tâm tìm kiếm bán kính ${radiusKm} km`);
+    .bindPopup(`<strong>${esc(hospital.name)}</strong><br/>Bán kính ${radiusKm} km`);
 
   for (const d of [...matched, ...excluded]) {
     if (d.lat == null || d.lng == null) continue;
-    let color = '#64748b';
-    if (d.matched) color = '#059669';
-    else if (d.stage_failed === 'cooldown_84d') color = '#f59e0b';
+    let color = '#68737F';
+    if (d.matched) color = '#2E8B57';
+    else if (d.stage_failed === 'cooldown_84d') color = '#F28C28';
 
     const icon = L.divIcon({
       className: '',
-      html: `<div style="min-width:26px;height:26px;padding:0 5px;border-radius:999px;background:${color};color:#fff;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:10px;">${esc(d.blood_type)}</div>`,
-      iconSize: [28, 26],
-      iconAnchor: [14, 13]
+      html: `<div style="min-width:26px;height:24px;padding:0 5px;border-radius:12px;background:${color};color:#fff;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:10px;">${esc(d.blood_type)}</div>`,
+      iconSize: [28, 24],
+      iconAnchor: [14, 12]
     });
 
     L.marker([d.lat, d.lng], { icon })
@@ -754,21 +1029,18 @@ function renderAlertSelect() {
   const provFilter = document.getElementById('detailProvinceFilter');
   const hospFilter = document.getElementById('detailHospitalFilter');
   const alertSelect = document.getElementById('alertDetailSelect');
+  if (!provFilter || !hospFilter || !alertSelect) return;
 
-  const hospitals = state.bootstrap?.hospitals || [];
-  const provinces = state.bootstrap?.provinces || [...new Set(hospitals.map((h) => h.province).filter(Boolean))];
+  const hospitals = state.hospitals || [];
+  const provinces = state.provinces || [];
   const allAlerts = state.bootstrap?.alerts || [];
 
   provFilter.innerHTML = [
-    `<option value="ALL" ${state.detailProvince === 'ALL' ? 'selected' : ''}>Tất cả Tỉnh / Thành (${provinces.length})</option>`,
+    `<option value="ALL" ${state.detailProvince === 'ALL' ? 'selected' : ''}>Tất cả Tỉnh/Thành (${provinces.length})</option>`,
     ...provinces.map((p) => `<option value="${esc(p)}" ${state.detailProvince === p ? 'selected' : ''}>${esc(p)}</option>`)
   ].join('');
 
-  const scopedHospitals =
-    state.detailProvince === 'ALL'
-      ? hospitals
-      : hospitals.filter((h) => h.province === state.detailProvince);
-
+  const scopedHospitals = state.detailProvince === 'ALL' ? hospitals : hospitals.filter((h) => h.province === state.detailProvince);
   if (state.detailHospitalId !== 'ALL' && !scopedHospitals.some((h) => String(h.id) === String(state.detailHospitalId))) {
     state.detailHospitalId = 'ALL';
   }
@@ -784,16 +1056,10 @@ function renderAlertSelect() {
     return true;
   });
 
-  const options = [
-    `<option value="PREVIEW" ${state.selectedAlertId === 'PREVIEW' ? 'selected' : ''}>📡 Phễu dự kiến (Theo Tỉnh & BV đang chọn)</option>`,
-    ...filteredAlerts.map(
-      (a) => `<option value="${a.id}" ${String(a.id) === String(state.selectedAlertId) ? 'selected' : ''}>
-        #${a.id} • ${esc(a.blood_type)} (${a.radius_km} km) — ${esc(a.hospital_name)} (${esc(a.hospital_province || '')}) [${a.status}]
-      </option>`
-    )
-  ];
-
-  alertSelect.innerHTML = options.join('');
+  alertSelect.innerHTML = [
+    `<option value="PREVIEW" ${state.selectedAlertId === 'PREVIEW' ? 'selected' : ''}>📡 Phễu dự kiến (Tỉnh &amp; BV đang chọn)</option>`,
+    ...filteredAlerts.map((a) => `<option value="${a.id}" ${String(a.id) === String(state.selectedAlertId) ? 'selected' : ''}>#${a.id} • ${esc(a.blood_type)} (${a.radius_km} km) — ${esc(a.hospital_name)} (${esc(a.hospital_province || '')}) [${a.status}]</option>`)
+  ].join('');
 
   if (state.selectedAlertId !== 'PREVIEW' && !filteredAlerts.some((a) => String(a.id) === String(state.selectedAlertId))) {
     state.selectedAlertId = filteredAlerts[0]?.id ?? 'PREVIEW';
@@ -805,16 +1071,14 @@ function renderAlertSelect() {
 
 async function renderSelectedAlertDetail() {
   const container = document.getElementById('selectedAlertDetail');
-  if (!state.selectedAlertId) return;
+  if (!container) return;
 
-  if (state.selectedAlertId === 'PREVIEW') {
-    const hospitals = state.bootstrap?.hospitals || [];
-    let targetHospId = Number(document.getElementById('alertHospitalSelect').value || 1);
-    if (state.detailHospitalId !== 'ALL') {
-      targetHospId = Number(state.detailHospitalId);
-    } else if (state.detailProvince !== 'ALL') {
-      const firstInProv = hospitals.find((h) => h.province === state.detailProvince);
-      if (firstInProv) targetHospId = firstInProv.id;
+  if (state.selectedAlertId === 'PREVIEW' || !state.selectedAlertId) {
+    let targetHospId = state.selectedHospitalId;
+    if (state.detailHospitalId !== 'ALL') targetHospId = Number(state.detailHospitalId);
+    else if (state.detailProvince !== 'ALL') {
+      const first = state.hospitals.find((h) => h.province === state.detailProvince);
+      if (first) targetHospId = first.id;
     }
 
     const previewData = await api('/api/alerts/preview', {
@@ -822,46 +1086,39 @@ async function renderSelectedAlertDetail() {
       body: JSON.stringify({
         hospital_id: targetHospId,
         blood_type: state.selectedBloodType,
-        component: document.getElementById('alertComponent').value,
-        match_mode: document.getElementById('alertMatchMode').value,
-        radius_km: Number(document.getElementById('alertRadius').value || 5),
+        component: state.alertComponent,
+        match_mode: state.alertMatchMode,
+        radius_km: state.alertRadius,
         custom_lat: state.customOrigin.enabled && state.detailHospitalId === 'ALL' ? state.customOrigin.lat : null,
         custom_lng: state.customOrigin.enabled && state.detailHospitalId === 'ALL' ? state.customOrigin.lng : null
       })
     });
 
     const { hospital, funnel, matched } = previewData;
-    const radiusKm = Number(document.getElementById('alertRadius').value || 5);
-
     container.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
-        <div>
-          <span class="badge badge-blue">DỰ KIẾN LỌC TRỰC TIẾP</span>
-          <strong style="margin-left: 6px;">${esc(hospital.name)}</strong>
-          <div class="brand-sub">${esc(hospital.province || '')} • ${esc(hospital.address)} • Nhóm ${esc(state.selectedBloodType)} • Bán kính ${radiusKm} km</div>
-        </div>
+      <div style="margin-bottom:8px;">
+        <span class="badge badge-blue">DỰ KIẾN LỌC TRỰC TIẾP</span>
+        <strong style="margin-left:6px;color:var(--primary);">${esc(hospital.name)}</strong>
+        <span class="badge badge-gray" style="margin-left:4px;">${esc(hospital.province || '')}</span>
+        <div class="subpage-sub" style="margin-top:2px;">Nhóm ${esc(state.selectedBloodType)} • Bán kính ${state.alertRadius} km</div>
       </div>
-
       <div class="funnel-grid">
         <div class="funnel-step"><strong>${funnel.total_checked}</strong><span>Tổng hồ sơ DB</span></div>
         <div class="funnel-step"><strong>${funnel.blood_matched_count}</strong><span>Khớp nhóm máu</span></div>
         <div class="funnel-step"><strong>${funnel.eligible_count}</strong><span>Đủ ≥ 84 ngày</span></div>
-        <div class="funnel-step highlight"><strong>${funnel.radius_matched_count}</strong><span>Trong ${radiusKm} km</span></div>
+        <div class="funnel-step highlight"><strong>${funnel.radius_matched_count}</strong><span>Trong ${state.alertRadius} km</span></div>
       </div>
-
-      <div class="table-wrap" style="margin-top: 10px;">
-        <table>
-          <thead>
-            <tr><th>Ứng viên phù hợp</th><th>Nhóm</th><th>Khoảng cách</th><th>Khu vực</th><th>Trạng thái</th></tr>
-          </thead>
+      <div class="table-wrap" style="max-height:260px;">
+        <table class="data-table">
+          <thead><tr><th>Ứng viên phù hợp</th><th>Nhóm</th><th>Khoảng cách</th><th>Khu vực</th><th>Trạng thái</th></tr></thead>
           <tbody>
-            ${matched.length === 0 ? '<tr><td colspan="5" class="brand-sub">Chưa có người hiến khớp điều kiện trong bán kính này.</td></tr>' : matched.map((m) => `
+            ${matched.length === 0 ? '<tr><td colspan="5" class="subpage-sub">Chưa có ứng viên khớp trong bán kính này.</td></tr>' : matched.map((m) => `
               <tr>
-                <td><strong>${esc(m.full_name)}</strong><br/><span class="brand-sub">${esc(m.phone)}</span></td>
+                <td><b>${esc(m.full_name)}</b><br/><span class="subpage-sub">${esc(m.phone)}</span></td>
                 <td><span class="badge badge-red">${esc(m.blood_type)}</span></td>
-                <td><strong>${m.distance_km} km</strong></td>
+                <td><b>${m.distance_km} km</b></td>
                 <td>${esc(m.district)}</td>
-                <td><span class="badge badge-green">Sẵn sàng nhận tin</span></td>
+                <td><span class="badge badge-green">Sẵn sàng</span></td>
               </tr>
             `).join('')}
           </tbody>
@@ -872,21 +1129,21 @@ async function renderSelectedAlertDetail() {
   }
 
   const { alert, dispatches } = await api(`/api/alerts/${state.selectedAlertId}`);
+  state.lastViewedAlert = { alert, dispatches };
 
   container.innerHTML = `
-    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
       <div>
         <span class="badge ${alert.status === 'ACTIVE' ? 'badge-red' : alert.status === 'FULFILLED' ? 'badge-green' : 'badge-gray'}">${alert.status}</span>
-        <strong style="margin-left: 6px;">${esc(alert.hospital_name)}</strong>
-        <span class="badge badge-gray" style="margin-left: 4px;">${esc(alert.hospital_province || '')}</span>
-        <div class="brand-sub">Cần ${alert.units_needed} đơn vị ${esc(alert.blood_type)} • Bán kính ${alert.radius_km} km</div>
+        <strong style="margin-left:6px;color:var(--primary);">${esc(alert.hospital_name)}</strong>
+        <span class="badge badge-gray" style="margin-left:4px;">${esc(alert.hospital_province || '')}</span>
+        <div class="subpage-sub">Cần ${alert.units_needed} đơn vị ${esc(alert.blood_type)} • Bán kính ${alert.radius_km} km</div>
       </div>
-      <div style="display: flex; gap: 6px;">
-        ${alert.status === 'ACTIVE' ? `
-          <button id="btnFulfillAlert" class="btn btn-emerald btn-sm">✓ Đánh dấu Đủ máu</button>
-          <button id="btnCancelAlert" class="btn btn-sm">Hủy ca</button>
-        ` : ''}
-      </div>
+      ${alert.status === 'ACTIVE' ? `
+        <div style="display:flex;gap:6px;">
+          <button id="btnFulfillAlert" class="btn btn-green btn-sm">✓ Đủ máu</button>
+          <button id="btnCancelAlert" class="btn btn-gray btn-sm">Hủy ca</button>
+        </div>` : ''}
     </div>
 
     <div class="funnel-grid">
@@ -896,20 +1153,18 @@ async function renderSelectedAlertDetail() {
       <div class="funnel-step highlight"><strong>${alert.radius_matched_count}</strong><span>Trong ${alert.radius_km} km</span></div>
     </div>
 
-    <div class="table-wrap" style="margin-top: 10px;">
-      <table>
-        <thead>
-          <tr><th>Người hiến</th><th>Nhóm</th><th>Cách</th><th>Kênh</th><th>Phản hồi</th><th>Thao tác QTV</th></tr>
-        </thead>
+    <div class="table-wrap" style="max-height:260px;">
+      <table class="data-table">
+        <thead><tr><th>Người hiến</th><th>Nhóm</th><th>Cách</th><th>Kênh</th><th>Phản hồi</th><th>Thao tác QTV</th></tr></thead>
         <tbody>
-          ${dispatches.length === 0 ? '<tr><td colspan="6" class="brand-sub">Không có người hiến khớp điều kiện.</td></tr>' : dispatches.map((dp) => `
+          ${dispatches.length === 0 ? '<tr><td colspan="6">Không có người hiến khớp điều kiện.</td></tr>' : dispatches.map((dp) => `
             <tr>
-              <td><strong>${esc(dp.full_name)}</strong><br/><span class="brand-sub">${esc(dp.phone)}</span></td>
+              <td><b>${esc(dp.full_name)}</b><br/><span class="subpage-sub">${esc(dp.phone)}</span></td>
               <td><span class="badge badge-red">${esc(dp.blood_type)}</span></td>
-              <td><strong>${dp.distance_km} km</strong></td>
+              <td><b>${dp.distance_km} km</b></td>
               <td>${dp.dispatch_status === 'SENT' ? '<span class="badge badge-green">Web Push</span>' : '<span class="badge badge-blue">In-App</span>'}</td>
-              <td>${dp.response_status}</td>
-              <td>${dp.response_status !== 'COMPLETED' ? `<button class="btn btn-sm btn-complete-donation" data-id="${dp.id}">✓ Đã hiến</button>` : 'Khóa 84d'}</td>
+              <td>${esc(dp.response_status)}</td>
+              <td>${dp.response_status !== 'COMPLETED' ? `<button class="btn btn-sm btn-green btn-complete-donation" data-id="${dp.id}">✓ Đã hiến</button>` : '<span class="badge badge-gray">Khóa 84d</span>'}</td>
             </tr>
           `).join('')}
         </tbody>
@@ -920,10 +1175,12 @@ async function renderSelectedAlertDetail() {
   document.getElementById('btnFulfillAlert')?.addEventListener('click', async () => {
     await api(`/api/alerts/${alert.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'FULFILLED' }) });
     await refreshAdminBootstrap();
+    renderAlertSelect();
   });
   document.getElementById('btnCancelAlert')?.addEventListener('click', async () => {
     await api(`/api/alerts/${alert.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'CANCELLED' }) });
     await refreshAdminBootstrap();
+    renderAlertSelect();
   });
   container.querySelectorAll('.btn-complete-donation').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -931,564 +1188,1009 @@ async function renderSelectedAlertDetail() {
         method: 'POST',
         body: JSON.stringify({ response_status: 'COMPLETED' })
       });
-      showToast('Đã xác nhận hiến máu & kích hoạt khóa 84 ngày!');
+      showToast('Đã xác nhận hiến máu & kích hoạt chu kỳ khóa 84 ngày!', 'ok');
       await refreshAdminBootstrap();
+      renderAlertSelect();
     });
   });
 }
 
-async function loadAnalytics() {
-  if (state.role !== 'admin') return;
-  const data = await api('/api/analytics');
-  state.analytics = data;
-  const k = data.kpis;
+// ==================== 4. MASTER-DETAIL DONORS CRUD (Draft-Before-Save) ====================
 
-  document.getElementById('misKpis').innerHTML = `
-    <div class="kpi-card"><div class="kpi-label">Tổng tài khoản Người hiến</div><div class="kpi-value">${k.totalDonors}</div><div class="kpi-sub">Thiết bị bật Push: ${k.pushReadyDonors}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Sẵn sàng (≥ 84 ngày)</div><div class="kpi-value" style="color:var(--emerald);">${k.eligibleDonors} (${k.eligibilityRatePct}%)</div><div class="kpi-sub">Đang hồi phục: ${k.cooldownDonors}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Tín hiệu Khẩn cấp</div><div class="kpi-value" style="color:var(--primary);">${k.totalAlerts}</div><div class="kpi-sub">Đang mở: ${k.activeAlerts} • Xong: ${k.fulfilledAlerts}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Tỷ lệ Chấp nhận</div><div class="kpi-value" style="color:var(--blue);">${k.responseAcceptRatePct}%</div><div class="kpi-sub">ETA TB: ${k.avgEtaMinutes ?? '—'} phút</div></div>
-  `;
+registerView('donors', async () => {
+  if (state.role !== 'admin') return navigate('login');
+  if (!state.bootstrap) await refreshAdminBootstrap();
 
-  const maxBlood = Math.max(1, ...Object.values(data.byBloodType).map((v) => v.total));
-  document.getElementById('bloodChart').innerHTML = Object.entries(data.byBloodType)
-    .map(([bt, s]) => `
-      <div class="chart-row">
-        <strong>${esc(bt)}</strong>
-        <div class="bar-track">
-          <div class="bar-seg-eligible" style="width:${(s.eligible / maxBlood) * 100}%"></div>
-          <div class="bar-seg-cooldown" style="width:${(s.cooldown / maxBlood) * 100}%"></div>
-          <div class="bar-seg-off" style="width:${(s.unavailable / maxBlood) * 100}%"></div>
+  const content = `
+    <div class="split-2">
+      <div class="card">
+        <div class="card-title">
+          <span>📋 Danh sách Người hiến máu</span>
+          <button id="btnExportDonors" class="btn btn-sm btn-outline">⬇️ CSV</button>
         </div>
-        <span style="text-align:right;">${s.eligible}/${s.total} ĐK</span>
+        <div class="filter-bar">
+          <input id="crudSearch" value="${esc(state.donorCrud.search)}" placeholder="Tìm tên, SĐT, quận..." style="flex:1;min-width:130px;" />
+          <select id="crudBlood">
+            <option value="">Nhóm máu</option>
+            ${['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'].map((bt) => `<option value="${bt}" ${state.donorCrud.blood === bt ? 'selected' : ''}>${bt}</option>`).join('')}
+          </select>
+          <select id="crudElig">
+            <option value="">Tất cả</option>
+            <option value="eligible" ${state.donorCrud.elig === 'eligible' ? 'selected' : ''}>Đủ ≥ 84d</option>
+            <option value="cooldown" ${state.donorCrud.elig === 'cooldown' ? 'selected' : ''}>Chờ &lt; 84d</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>ID</th><th>Họ tên &amp; SĐT</th><th>Nhóm</th><th>Chu kỳ 84d</th></tr></thead>
+            <tbody id="donorCrudRows"></tbody>
+          </table>
+        </div>
       </div>
-    `).join('');
 
-  const maxDist = Math.max(1, ...Object.values(data.byDistrict).map((v) => v.total));
-  document.getElementById('districtChart').innerHTML = Object.entries(data.byDistrict)
-    .sort((a, b) => b[1].total - a[1].total)
-    .slice(0, 6)
-    .map(([dist, s]) => `
-      <div class="chart-row" style="grid-template-columns: 120px 1fr 60px;">
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(dist)}</span>
-        <div class="bar-track"><div class="bar-seg-eligible" style="width:${(s.total / maxDist) * 100}%; background:var(--blue);"></div></div>
-        <span style="text-align:right;">${s.eligible}/${s.total}</span>
+      <div class="card">
+        <div class="card-title">
+          <span id="donorFormHeading">📝 Chi tiết Hồ sơ Người hiến</span>
+          <span id="donorDirtyBadge" class="badge badge-orange hidden">Chưa lưu vào hệ thống</span>
+        </div>
+
+        <form id="donorCrudForm">
+          <div class="form-grid">
+            <div class="field" id="donorIdFieldWrap">
+              <label>Mã hồ sơ (Hệ thống tự sinh)</label>
+              <input id="cdId" readonly />
+            </div>
+            <div class="field">
+              <label>Trạng thái sẵn sàng</label>
+              <select id="cdAvail">
+                <option value="1">🟢 Sẵn sàng hiến</option>
+                <option value="0">⚪ Tạm nghỉ</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Họ và tên (*)</label>
+              <input id="cdName" required />
+            </div>
+            <div class="field">
+              <label>Số điện thoại (*)</label>
+              <input id="cdPhone" required />
+            </div>
+            <div class="field">
+              <label>Nhóm máu (*)</label>
+              <select id="cdBlood">
+                ${['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'].map((bt) => `<option value="${bt}">${bt}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Ngày hiến gần nhất</label>
+              <input id="cdLastDate" type="date" />
+            </div>
+            <div class="field col-span-2">
+              <label>Khu vực / Quận / Tỉnh</label>
+              <input id="cdDistrict" />
+            </div>
+            <div class="field">
+              <label>Vĩ độ (Lat)</label>
+              <input id="cdLat" type="number" step="any" />
+            </div>
+            <div class="field">
+              <label>Kinh độ (Lng)</label>
+              <input id="cdLng" type="number" step="any" />
+            </div>
+          </div>
+
+          <div class="action-row">
+            <button type="button" id="btnDonorNew" class="btn btn-blue">+ Thêm mới</button>
+            <button type="submit" id="btnDonorSave" class="btn btn-green">✓ Lưu</button>
+            <button type="button" id="btnMarkToday" class="btn btn-accent">Đặt hiến hôm nay (84d)</button>
+            <button type="button" id="btnMark100d" class="btn btn-outline">Đặt 100 ngày trước</button>
+          </div>
+        </form>
       </div>
-    `).join('');
-
-  document.getElementById('donationLogsList').innerHTML = data.recentDonations.length
-    ? data.recentDonations.slice(0, 5).map((l) => `<div style="padding:5px 0;border-bottom:1px solid var(--border);"><strong>${esc(l.full_name)}</strong> (${esc(l.blood_type)}) → ${esc(l.hospital_name)} • ${esc(l.donated_at)}</div>`).join('')
-    : '<p class="brand-sub">Chưa có lịch sử hiến máu.</p>';
-
-  renderDonorMasterTable();
-}
-
-function renderDonorMasterTable() {
-  const donors = state.bootstrap?.donors || [];
-  const q = document.getElementById('dbSearchInput').value.trim().toLowerCase();
-  const bt = document.getElementById('dbBloodFilter').value;
-  const eligFilter = document.getElementById('dbEligFilter').value;
-
-  const filtered = donors.filter((d) => {
-    if (bt && d.blood_type !== bt) return false;
-    if (eligFilter === 'eligible' && (!d.is_available || !d.eligibility.eligible)) return false;
-    if (eligFilter === 'cooldown' && d.eligibility.eligible) return false;
-    if (eligFilter === 'unavailable' && d.is_available) return false;
-    if (q && !`${d.full_name} ${d.phone} ${d.district}`.toLowerCase().includes(q)) return false;
-    return true;
-  });
-
-  document.getElementById('donorDbTable').innerHTML = `
-    <table>
-      <thead><tr><th>ID</th><th>Họ tên &amp; SĐT</th><th>Nhóm</th><th>Khu vực</th><th>Hiến gần nhất</th><th>Chu kỳ 84d</th><th>Push</th><th>Mô phỏng</th></tr></thead>
-      <tbody>
-        ${filtered.map((d) => {
-          const elig = d.eligibility;
-          const badge = !d.is_available ? '<span class="badge badge-gray">Tạm nghỉ</span>' : elig.eligible ? `<span class="badge badge-green">Đủ ĐK (${elig.daysSinceLast ?? 'Mới'}d)</span>` : `<span class="badge badge-amber">Còn ${elig.daysRemaining}d</span>`;
-          return `
-            <tr>
-              <td>#${d.id}</td>
-              <td><strong>${esc(d.full_name)}</strong><br/><span class="brand-sub">${esc(d.phone)}</span></td>
-              <td><span class="badge badge-red">${esc(d.blood_type)}</span></td>
-              <td>${esc(d.district)}</td>
-              <td>${esc(d.last_donation_date || 'Chưa hiến')}</td>
-              <td>${badge}</td>
-              <td>${d.push_enabled ? '🔔' : '—'}</td>
-              <td>
-                <button class="btn btn-sm btn-set-days" data-id="${d.id}" data-days="0">Hôm nay</button>
-                <button class="btn btn-sm btn-set-days" data-id="${d.id}" data-days="100">100d</button>
-              </td>
-            </tr>
-          `;
-        }).join('')}
-      </tbody>
-    </table>
+    </div>
   `;
 
-  document.querySelectorAll('.btn-set-days').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const target = new Date();
-      target.setUTCDate(target.getUTCDate() - Number(btn.dataset.days));
-      await api(`/api/donors/${btn.dataset.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ last_donation_date: target.toISOString().slice(0, 10) })
+  renderShell({
+    title: 'Quản trị CSDL Người hiến máu',
+    sub: 'Master-Detail CRUD • Bấm "+ Thêm mới" để tạo bản nháp trống, bấm "✓ Lưu" để ghi vào SQLite'
+  }, content);
+
+  const donors = state.bootstrap?.donors || [];
+  if (!state.donorCrud.isNew && !state.donorCrud.selectedId && donors.length > 0) {
+    state.donorCrud.selectedId = donors[0].id;
+  }
+
+  function renderDonorRows() {
+    const q = state.donorCrud.search.trim().toLowerCase();
+    const bt = state.donorCrud.blood;
+    const elig = state.donorCrud.elig;
+
+    const list = (state.bootstrap?.donors || []).filter((d) => {
+      if (bt && d.blood_type !== bt) return false;
+      if (elig === 'eligible' && (!d.is_available || !d.eligibility.eligible)) return false;
+      if (elig === 'cooldown' && d.eligibility.eligible) return false;
+      if (q && !`${d.full_name} ${d.phone} ${d.district}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const tbody = document.getElementById('donorCrudRows');
+    tbody.innerHTML = list.map((d) => {
+      const sel = !state.donorCrud.isNew && d.id === state.donorCrud.selectedId ? 'selected' : '';
+      const badge = !d.is_available
+        ? '<span class="badge badge-gray">Nghỉ</span>'
+        : d.eligibility.eligible
+          ? `<span class="badge badge-green">Đủ ĐK (${d.eligibility.daysSinceLast ?? 'Mới'}d)</span>`
+          : `<span class="badge badge-orange">Còn ${d.eligibility.daysRemaining}d</span>`;
+      return `<tr data-id="${d.id}" class="${sel}">
+        <td>#${d.id}</td>
+        <td><b>${esc(d.full_name)}</b><br/><span class="subpage-sub">${esc(d.phone)} • ${esc(d.district)}</span></td>
+        <td><span class="badge badge-red">${esc(d.blood_type)}</span></td>
+        <td>${badge}</td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('tr').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        state.donorCrud.isNew = false;
+        state.donorCrud.dirty = false;
+        state.donorCrud.selectedId = Number(tr.dataset.id);
+        renderDonorRows();
+        fillDonorForm();
       });
+    });
+  }
+
+  function fillDonorForm() {
+    const badge = document.getElementById('donorDirtyBadge');
+    const idWrap = document.getElementById('donorIdFieldWrap');
+    const heading = document.getElementById('donorFormHeading');
+
+    if (state.donorCrud.isNew) {
+      badge.classList.remove('hidden');
+      idWrap.style.display = 'none';
+      heading.textContent = '➕ Thêm Hồ sơ Người hiến mới (Bản nháp)';
+      document.getElementById('cdId').value = '';
+      document.getElementById('cdName').value = '';
+      document.getElementById('cdPhone').value = '';
+      document.getElementById('cdPhone').readOnly = false;
+      document.getElementById('cdBlood').value = 'O+';
+      document.getElementById('cdLastDate').value = '';
+      document.getElementById('cdDistrict').value = '';
+      document.getElementById('cdLat').value = '10.7590';
+      document.getElementById('cdLng').value = '106.6650';
+      document.getElementById('cdAvail').value = '1';
+      return;
+    }
+
+    badge.classList.toggle('hidden', !state.donorCrud.dirty);
+    idWrap.style.display = 'flex';
+    heading.textContent = '📝 Chi tiết Hồ sơ Người hiến';
+    const d = (state.bootstrap?.donors || []).find((x) => x.id === state.donorCrud.selectedId);
+    if (!d) return;
+    document.getElementById('cdId').value = `#${d.id}`;
+    document.getElementById('cdName').value = d.full_name;
+    document.getElementById('cdPhone').value = d.phone;
+    document.getElementById('cdPhone').readOnly = true;
+    document.getElementById('cdBlood').value = d.blood_type;
+    document.getElementById('cdLastDate').value = d.last_donation_date || '';
+    document.getElementById('cdDistrict').value = d.district || '';
+    document.getElementById('cdLat').value = d.lat ?? '';
+    document.getElementById('cdLng').value = d.lng ?? '';
+    document.getElementById('cdAvail').value = d.is_available ? '1' : '0';
+  }
+
+  renderDonorRows();
+  fillDonorForm();
+
+  ['crudSearch', 'crudBlood', 'crudElig'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', () => {
+      state.donorCrud.search = document.getElementById('crudSearch').value;
+      state.donorCrud.blood = document.getElementById('crudBlood').value;
+      state.donorCrud.elig = document.getElementById('crudElig').value;
+      renderDonorRows();
+    });
+  });
+
+  document.getElementById('btnExportDonors').addEventListener('click', () => {
+    window.open(`/api/export/donors.csv?token=${encodeURIComponent(state.token)}`, '_blank');
+  });
+
+  document.getElementById('btnDonorNew').addEventListener('click', () => {
+    state.donorCrud.isNew = true;
+    state.donorCrud.dirty = true;
+    state.donorCrud.selectedId = null;
+    renderDonorRows();
+    fillDonorForm();
+  });
+
+  // Draft-only date helper buttons (only persist on Save!)
+  document.getElementById('btnMarkToday').addEventListener('click', () => {
+    document.getElementById('cdLastDate').value = new Date().toISOString().slice(0, 10);
+    state.donorCrud.dirty = true;
+    document.getElementById('donorDirtyBadge').classList.remove('hidden');
+    showToast('Đã đặt ngày hiến hôm nay vào bản nháp — bấm "✓ Lưu" để ghi vào CSDL.', 'ok');
+  });
+
+  document.getElementById('btnMark100d').addEventListener('click', () => {
+    const dt = new Date();
+    dt.setUTCDate(dt.getUTCDate() - 100);
+    document.getElementById('cdLastDate').value = dt.toISOString().slice(0, 10);
+    state.donorCrud.dirty = true;
+    document.getElementById('donorDirtyBadge').classList.remove('hidden');
+    showToast('Đã đặt 100 ngày trước vào bản nháp — bấm "✓ Lưu" để ghi vào CSDL.', 'ok');
+  });
+
+  document.getElementById('donorCrudForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      full_name: document.getElementById('cdName').value.trim(),
+      phone: document.getElementById('cdPhone').value.trim(),
+      blood_type: document.getElementById('cdBlood').value,
+      last_donation_date: document.getElementById('cdLastDate').value || null,
+      district: document.getElementById('cdDistrict').value.trim(),
+      lat: document.getElementById('cdLat').value ? Number(document.getElementById('cdLat').value) : null,
+      lng: document.getElementById('cdLng').value ? Number(document.getElementById('cdLng').value) : null,
+      is_available: document.getElementById('cdAvail').value === '1'
+    };
+    try {
+      if (state.donorCrud.isNew) {
+        const res = await api('/api/donors', { method: 'POST', body: JSON.stringify(payload) });
+        state.donorCrud.isNew = false;
+        state.donorCrud.selectedId = res.donor.id;
+        showToast(`Đã lưu hồ sơ mới #${res.donor.id} (${res.donor.full_name})!`, 'ok');
+      } else {
+        await api(`/api/donors/${state.donorCrud.selectedId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        showToast('Đã cập nhật hồ sơ người hiến vào SQLite!', 'ok');
+      }
+      state.donorCrud.dirty = false;
       await refreshAdminBootstrap();
-    });
-  });
-}
-
-// ==================== INSTALL MODAL & SSE ====================
-
-async function openInstallModal() {
-  document.getElementById('installModal').classList.add('open');
-  const [health, tunnel] = await Promise.all([api('/api/health'), api('/api/tunnel/status')]);
-  const qrInput = document.getElementById('qrUrlInput');
-  qrInput.value = tunnel.url || health.suggestedMobileUrl;
-
-  const tunnelBtn = document.getElementById('btnStartTunnel');
-  const tunnelTxt = document.getElementById('tunnelStatusText');
-  if (tunnel.active && tunnel.url) {
-    tunnelBtn.textContent = '🛑 Tắt HTTPS';
-    tunnelBtn.dataset.active = '1';
-    tunnelTxt.textContent = `Đang mở: ${tunnel.url}`;
-  } else {
-    tunnelBtn.textContent = '⚡ Bật Link HTTPS';
-    tunnelBtn.dataset.active = '0';
-    tunnelTxt.textContent = 'Bấm để tạo link HTTPS cho GPS & Thông báo đẩy trên điện thoại.';
-  }
-
-  const qrRes = await api(`/api/qr?url=${encodeURIComponent(qrInput.value)}`);
-  document.getElementById('qrImage').src = qrRes.qrDataUrl;
-}
-
-function setupSSE() {
-  if (state.sse) return;
-  const statusEl = document.getElementById('liveStatus');
-  const es = new EventSource('/api/events');
-  state.sse = es;
-
-  es.onopen = () => {
-    statusEl.classList.remove('offline');
-    statusEl.textContent = 'Live';
-  };
-  es.onerror = () => {
-    statusEl.classList.add('offline');
-    statusEl.textContent = 'Kết nối lại...';
-  };
-
-  es.addEventListener('emergency_alert', async (ev) => {
-    const payload = JSON.parse(ev.data);
-    if (state.role === 'donor' && state.donor && payload.matchedDonorIds?.includes(state.donor.id)) {
-      playAlertBeep();
-      navigator.vibrate?.([250, 100, 250]);
-      showToast(`🚨 KHẨN CẤP ${payload.alert.blood_type}: ${payload.alert.hospital_name} đang cần bạn!`, true);
-      await refreshDonorView();
-      switchDonorSubTab('alerts');
-    } else if (state.role === 'admin') {
-      state.selectedAlertId = payload.alert.id;
-      await refreshAdminBootstrap();
-    }
-  });
-
-  ['dispatch_updated', 'alert_updated', 'donor_updated'].forEach((evt) => {
-    es.addEventListener(evt, async () => {
-      if (state.role === 'donor') await refreshDonorView();
-      else if (state.role === 'admin') await refreshAdminBootstrap();
-    });
-  });
-}
-
-// ==================== AUTH & BOOTSTRAP ====================
-
-function selectAuthRole(role) {
-  document.querySelectorAll('.auth-role-btn').forEach((b) => b.classList.toggle('active', b.dataset.authRole === role));
-  document.getElementById('authDonorPanel').style.display = role === 'donor' ? 'block' : 'none';
-  document.getElementById('authAdminPanel').style.display = role === 'admin' ? 'block' : 'none';
-}
-
-async function init() {
-  if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
-    document.getElementById('insecureWarning').style.display = 'block';
-  }
-
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').then((reg) => { state.swRegistration = reg; }).catch(() => {});
-  }
-
-  // Default auth tab: Admin on Desktop Electron/Wide PC, Donor on Mobile/Capacitor
-  const isDesktopApp = navigator.userAgent.includes('Electron') || window.innerWidth >= 900;
-  if (isDesktopApp && !new URLSearchParams(location.search).get('donorId')) {
-    selectAuthRole('admin');
-  } else {
-    selectAuthRole('donor');
-  }
-
-  document.querySelectorAll('.auth-role-btn').forEach((btn) => {
-    btn.addEventListener('click', () => selectAuthRole(btn.dataset.authRole));
-  });
-
-  document.getElementById('btnShowDonorLogin').addEventListener('click', () => {
-    document.getElementById('donorLoginForm').style.display = 'block';
-    document.getElementById('donorRegisterForm').style.display = 'none';
-    document.getElementById('btnShowDonorLogin').classList.add('btn-primary');
-    document.getElementById('btnShowDonorRegister').classList.remove('btn-primary');
-  });
-
-  document.getElementById('btnShowDonorRegister').addEventListener('click', () => {
-    document.getElementById('donorLoginForm').style.display = 'none';
-    document.getElementById('donorRegisterForm').style.display = 'block';
-    document.getElementById('btnShowDonorRegister').classList.add('btn-primary');
-    document.getElementById('btnShowDonorLogin').classList.remove('btn-primary');
-  });
-
-  document.getElementById('btnRegGps').addEventListener('click', async () => {
-    try {
-      const coords = await requestBrowserGps();
-      document.getElementById('regLat').value = coords.lat;
-      document.getElementById('regLng').value = coords.lng;
-      document.getElementById('regGpsText').textContent = `Đã gắn GPS: ${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`;
+      renderDonorRows();
+      fillDonorForm();
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, 'err');
     }
   });
+});
 
-  document.getElementById('donorLoginForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      const res = await api('/api/auth/donor/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          phone: document.getElementById('loginDonorPhone').value,
-          password: document.getElementById('loginDonorPassword').value
-        })
+// ==================== 5. HOSPITALS CATALOG CRUD ====================
+
+registerView('hospitals', async () => {
+  if (state.role !== 'admin') return navigate('login');
+  if (!state.bootstrap) await refreshAdminBootstrap();
+
+  const content = `
+    <div class="split-2">
+      <div class="card">
+        <div class="card-title"><span>🏥 Danh mục Bệnh viện theo Tỉnh/Thành</span></div>
+        <div class="filter-bar">
+          <select id="hospProvFilter" style="flex:1;">
+            <option value="ALL">Tất cả Tỉnh/Thành (${state.provinces.length})</option>
+            ${state.provinces.map((p) => `<option value="${esc(p)}" ${state.hospCrud.province === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Mã</th><th>Tên Bệnh viện</th><th>Tỉnh/Thành</th></tr></thead>
+            <tbody id="hospCrudRows"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span id="hospFormHeading">🏥 Thông tin Bệnh viện</span>
+          <span id="hospDirtyBadge" class="badge badge-orange hidden">Chưa lưu vào hệ thống</span>
+        </div>
+        <form id="hospCrudForm">
+          <div class="form-grid">
+            <div class="field" id="hospIdWrap">
+              <label>ID Bệnh viện</label>
+              <input id="hfId" readonly />
+            </div>
+            <div class="field">
+              <label>Mã bệnh viện</label>
+              <input id="hfCode" placeholder="VD: BV-NA" />
+            </div>
+            <div class="field col-span-2">
+              <label>Tên Bệnh viện (*)</label>
+              <input id="hfName" required />
+            </div>
+            <div class="field">
+              <label>Tỉnh / Thành phố (*)</label>
+              <input id="hfProvince" required placeholder="VD: Nghệ An" />
+            </div>
+            <div class="field">
+              <label>Quận / Huyện</label>
+              <input id="hfDistrict" />
+            </div>
+            <div class="field col-span-2">
+              <label>Địa chỉ</label>
+              <input id="hfAddress" />
+            </div>
+            <div class="field">
+              <label>Vĩ độ (Lat) (*)</label>
+              <input id="hfLat" type="number" step="any" required />
+            </div>
+            <div class="field">
+              <label>Kinh độ (Lng) (*)</label>
+              <input id="hfLng" type="number" step="any" required />
+            </div>
+            <div class="field col-span-2">
+              <label>Hotline</label>
+              <input id="hfHotline" />
+            </div>
+          </div>
+          <div class="action-row">
+            <button type="button" id="btnHospNew" class="btn btn-blue">+ Thêm mới</button>
+            <button type="submit" id="btnHospSave" class="btn btn-green">✓ Lưu Bệnh viện</button>
+            <button type="button" id="btnGoHospDispatch" class="btn btn-accent">🚑 Điều phối từ BV này</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  renderShell({
+    title: 'Danh mục Bệnh viện & Điểm Tiếp nhận Máu',
+    sub: 'Quản lý mạng lưới 22+ bệnh viện trên nhiều Tỉnh/Thành phố'
+  }, content);
+
+  if (!state.hospCrud.isNew && !state.hospCrud.selectedId && state.hospitals.length > 0) {
+    state.hospCrud.selectedId = state.hospitals[0].id;
+  }
+
+  function renderHospRows() {
+    const prov = state.hospCrud.province;
+    const list = state.hospitals.filter((h) => prov === 'ALL' || h.province === prov);
+    const tbody = document.getElementById('hospCrudRows');
+    tbody.innerHTML = list.map((h) => `
+      <tr data-id="${h.id}" class="${!state.hospCrud.isNew && h.id === state.hospCrud.selectedId ? 'selected' : ''}">
+        <td><b>${esc(h.code)}</b></td>
+        <td><b>${esc(h.name)}</b><br/><span class="subpage-sub">${esc(h.district)}</span></td>
+        <td><span class="badge badge-blue">${esc(h.province)}</span></td>
+      </tr>
+    `).join('');
+    tbody.querySelectorAll('tr').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        state.hospCrud.isNew = false;
+        state.hospCrud.dirty = false;
+        state.hospCrud.selectedId = Number(tr.dataset.id);
+        renderHospRows();
+        fillHospForm();
       });
-      setSession(res.token, 'donor', res.donor);
-      renderShellVisibility();
-      await refreshDonorView();
-      setupSSE();
-      showToast(`Chào mừng ${res.donor.full_name}!`);
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  document.getElementById('donorRegisterForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      const latVal = document.getElementById('regLat').value;
-      const lngVal = document.getElementById('regLng').value;
-      const res = await api('/api/auth/donor/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          full_name: document.getElementById('regName').value,
-          phone: document.getElementById('regPhone').value,
-          password: document.getElementById('regPassword').value,
-          blood_type: document.getElementById('regBlood').value,
-          last_donation_date: document.getElementById('regLastDate').value || null,
-          district: document.getElementById('regDistrict').value || 'TP.HCM',
-          lat: latVal ? Number(latVal) : 10.759,
-          lng: lngVal ? Number(lngVal) : 106.665
-        })
-      });
-      setSession(res.token, 'donor', res.donor);
-      renderShellVisibility();
-      await refreshDonorView();
-      setupSSE();
-      showToast(`Đăng ký thành công! Chào mừng ${res.donor.full_name}.`);
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  document.getElementById('adminLoginForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      const res = await api('/api/auth/admin/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          username: document.getElementById('loginAdminUser').value,
-          password: document.getElementById('loginAdminPass').value
-        })
-      });
-      setSession(res.token, 'admin', res.admin);
-      renderShellVisibility();
-      await refreshAdminBootstrap();
-      switchAdminTab('dispatch');
-      setupSSE();
-      showToast('Đã đăng nhập Cổng Quản trị viên (QTV)!');
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  document.getElementById('btnLogout').addEventListener('click', () => logout(true));
-  document.getElementById('btnMobileLogout').addEventListener('click', () => logout(true));
-
-  // Donor Sub-navigation & Actions
-  document.querySelectorAll('.donor-bottom-btn').forEach((btn) => {
-    btn.addEventListener('click', () => switchDonorSubTab(btn.dataset.donorSub));
-  });
-  document.getElementById('donorHospitalProvinceFilter').addEventListener('change', renderDonorHospitalsMobile);
-  document.getElementById('btnUpdateGps').addEventListener('click', handleUpdateDonorGps);
-  document.getElementById('btnEnablePush').addEventListener('click', handleEnablePush);
-  document.getElementById('btnTestPush').addEventListener('click', handleTestPush);
-
-  document.getElementById('donorProfileEditForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    await api(`/api/donors/${state.donor.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        full_name: document.getElementById('profName').value,
-        blood_type: document.getElementById('profBlood').value,
-        last_donation_date: document.getElementById('profLastDate').value || null,
-        district: document.getElementById('profDistrict').value
-      })
     });
-    await refreshDonorView();
-    showToast('Đã lưu thông tin hồ sơ!');
+  }
+
+  function fillHospForm() {
+    const badge = document.getElementById('hospDirtyBadge');
+    const idWrap = document.getElementById('hospIdWrap');
+    if (state.hospCrud.isNew) {
+      badge.classList.remove('hidden');
+      idWrap.style.display = 'none';
+      ['hfId', 'hfCode', 'hfName', 'hfProvince', 'hfDistrict', 'hfAddress', 'hfLat', 'hfLng', 'hfHotline'].forEach((id) => {
+        document.getElementById(id).value = '';
+      });
+      return;
+    }
+    badge.classList.add('hidden');
+    idWrap.style.display = 'flex';
+    const h = state.hospitals.find((x) => x.id === state.hospCrud.selectedId);
+    if (!h) return;
+    document.getElementById('hfId').value = `#${h.id}`;
+    document.getElementById('hfCode').value = h.code;
+    document.getElementById('hfName').value = h.name;
+    document.getElementById('hfProvince').value = h.province;
+    document.getElementById('hfDistrict').value = h.district;
+    document.getElementById('hfAddress').value = h.address;
+    document.getElementById('hfLat').value = h.lat;
+    document.getElementById('hfLng').value = h.lng;
+    document.getElementById('hfHotline').value = h.hotline;
+  }
+
+  renderHospRows();
+  fillHospForm();
+
+  document.getElementById('hospProvFilter').addEventListener('change', (e) => {
+    state.hospCrud.province = e.target.value;
+    renderHospRows();
   });
 
-  document.getElementById('btnApplySimLocation').addEventListener('click', async () => {
-    const val = document.getElementById('simLocationSelect').value;
-    if (!val || !state.donor) return;
-    const [lat, lng, district] = val.split(',');
-    await api(`/api/donors/${state.donor.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ lat: Number(lat), lng: Number(lng), district })
-    });
-    await refreshDonorView();
-    showToast(`Đã chuyển vị trí sang ${district}.`);
+  document.getElementById('btnHospNew').addEventListener('click', () => {
+    state.hospCrud.isNew = true;
+    state.hospCrud.dirty = true;
+    state.hospCrud.selectedId = null;
+    renderHospRows();
+    fillHospForm();
   });
 
-  // Admin Nav & Dispatch bindings
-  document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
-  });
-  document.getElementById('alertProvinceSelect').addEventListener('change', (e) => {
-    state.selectedProvince = e.target.value;
-    state.detailProvince = e.target.value;
-    state.detailHospitalId = 'ALL';
-    renderHospitalSelect();
-    if (document.getElementById('useCustomOrigin').checked) {
-      document.getElementById('useCustomOrigin').checked = false;
-      state.customOrigin.enabled = false;
-      document.getElementById('customOriginLabel').style.display = 'none';
+  document.getElementById('btnGoHospDispatch').addEventListener('click', () => {
+    const h = state.hospitals.find((x) => x.id === state.hospCrud.selectedId);
+    if (h) {
+      state.selectedProvince = h.province;
+      state.selectedHospitalId = h.id;
+      state.detailProvince = h.province;
+      state.detailHospitalId = String(h.id);
     }
-    refreshPreview();
-    renderAlertSelect();
+    navigate('dispatch');
   });
-  document.getElementById('btnToggleAddHospital').addEventListener('click', () => {
-    const box = document.getElementById('addHospitalBox');
-    const isHidden = box.style.display === 'none';
-    box.style.display = isHidden ? 'block' : 'none';
-    if (isHidden && state.selectedProvince !== 'ALL') {
-      document.getElementById('newHospProvince').value = state.selectedProvince;
-    }
-  });
-  document.getElementById('btnCancelNewHospital').addEventListener('click', () => {
-    document.getElementById('addHospitalBox').style.display = 'none';
-  });
-  document.getElementById('btnSaveNewHospital').addEventListener('click', async () => {
-    const province = document.getElementById('newHospProvince').value.trim();
-    const district = document.getElementById('newHospDistrict').value.trim();
-    const name = document.getElementById('newHospName').value.trim();
-    const lat = document.getElementById('newHospLat').value.trim();
-    const lng = document.getElementById('newHospLng').value.trim();
-    if (!province || !name || !lat || !lng) {
-      showToast('Vui lòng nhập Tỉnh/Thành, Tên Bệnh viện và Tọa độ (hoặc click lên bản đồ).');
+
+  document.getElementById('hospCrudForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.hospCrud.isNew) {
+      showToast('Hãy bấm "+ Thêm mới" để thêm bệnh viện mới vào hệ thống.', 'ok');
       return;
     }
     try {
       const res = await api('/api/hospitals', {
         method: 'POST',
-        body: JSON.stringify({ province, district, name, lat: Number(lat), lng: Number(lng) })
-      });
-      state.selectedProvince = res.hospital.province;
-      document.getElementById('addHospitalBox').style.display = 'none';
-      document.getElementById('newHospName').value = '';
-      await refreshAdminBootstrap();
-      document.getElementById('alertHospitalSelect').value = String(res.hospital.id);
-      await refreshPreview();
-      showToast(`Đã thêm ${res.hospital.name} (${res.hospital.province})!`);
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-  document.getElementById('alertHospitalSelect').addEventListener('change', (e) => {
-    state.detailHospitalId = e.target.value || 'ALL';
-    renderAlertSelect();
-  });
-  ['alertHospitalSelect', 'alertComponent', 'alertMatchMode', 'alertRadius'].forEach((id) => {
-    document.getElementById(id).addEventListener('input', refreshPreview);
-  });
-  document.querySelectorAll('.radius-preset').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.getElementById('alertRadius').value = btn.dataset.km;
-      refreshPreview();
-    });
-  });
-
-  document.getElementById('useCustomOrigin').addEventListener('change', (e) => {
-    state.customOrigin.enabled = e.target.checked;
-    const label = document.getElementById('customOriginLabel');
-    if (e.target.checked) {
-      label.style.display = 'block';
-      if (!state.customOrigin.lat) {
-        const h = state.bootstrap.hospitals.find((item) => String(item.id) === document.getElementById('alertHospitalSelect').value);
-        state.customOrigin.lat = h?.lat || 10.7568;
-        state.customOrigin.lng = h?.lng || 106.6634;
-      }
-      label.textContent = `Click trên bản đồ để chọn tâm mới: ${state.customOrigin.lat.toFixed(4)}, ${state.customOrigin.lng.toFixed(4)}`;
-    } else {
-      label.style.display = 'none';
-    }
-    refreshPreview();
-  });
-
-  document.getElementById('btnUseMyGpsAsOrigin').addEventListener('click', async () => {
-    try {
-      const coords = await requestBrowserGps();
-      document.getElementById('useCustomOrigin').checked = true;
-      state.customOrigin = { enabled: true, lat: coords.lat, lng: coords.lng };
-      const label = document.getElementById('customOriginLabel');
-      label.style.display = 'block';
-      label.textContent = `Tâm đặt tại GPS của bạn: ${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`;
-      await refreshPreview();
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  document.getElementById('alertForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById('btnSendAlert');
-    btn.disabled = true;
-    try {
-      const res = await api('/api/alerts', {
-        method: 'POST',
         body: JSON.stringify({
-          hospital_id: Number(document.getElementById('alertHospitalSelect').value),
-          custom_lat: state.customOrigin.enabled ? state.customOrigin.lat : null,
-          custom_lng: state.customOrigin.enabled ? state.customOrigin.lng : null,
-          blood_type: state.selectedBloodType,
-          component: document.getElementById('alertComponent').value,
-          match_mode: document.getElementById('alertMatchMode').value,
-          units_needed: Number(document.getElementById('alertUnits').value || 2),
-          urgency: document.getElementById('alertUrgency').value,
-          radius_km: Number(document.getElementById('alertRadius').value || 5),
-          patient_note: document.getElementById('alertNote').value
+          code: document.getElementById('hfCode').value.trim(),
+          name: document.getElementById('hfName').value.trim(),
+          province: document.getElementById('hfProvince').value.trim(),
+          district: document.getElementById('hfDistrict').value.trim(),
+          address: document.getElementById('hfAddress').value.trim(),
+          lat: Number(document.getElementById('hfLat').value),
+          lng: Number(document.getElementById('hfLng').value),
+          hotline: document.getElementById('hfHotline').value.trim()
         })
       });
-      state.selectedAlertId = res.alert.id;
+      state.hospCrud.isNew = false;
+      state.hospCrud.dirty = false;
+      state.hospCrud.selectedId = res.hospital.id;
       await refreshAdminBootstrap();
-      showToast(`Đã phát cảnh báo #${res.alert.id} tới ${res.matched.length} người hiến (Web Push: ${res.webPushSent}).`, true);
+      showToast(`Đã lưu bệnh viện ${res.hospital.name}!`, 'ok');
+      navigate('hospitals');
     } catch (err) {
-      showToast(err.message);
-    } finally {
-      btn.disabled = false;
+      showToast(err.message, 'err');
     }
   });
+});
 
-  document.getElementById('detailProvinceFilter').addEventListener('change', (e) => {
-    state.detailProvince = e.target.value;
-    state.detailHospitalId = 'ALL';
-    if (state.detailProvince !== 'ALL') {
-      state.selectedProvince = state.detailProvince;
-      renderHospitalSelect();
-      refreshPreview();
-    }
-    renderAlertSelect();
-  });
+// ==================== 6. ANALYTICS & PRINTABLE A4 REPORT ====================
 
-  document.getElementById('detailHospitalFilter').addEventListener('change', (e) => {
-    state.detailHospitalId = e.target.value;
-    if (state.detailHospitalId !== 'ALL') {
-      const hosp = state.bootstrap?.hospitals?.find((h) => String(h.id) === String(state.detailHospitalId));
-      if (hosp) {
-        state.selectedProvince = hosp.province;
-        renderHospitalSelect();
-        document.getElementById('alertHospitalSelect').value = String(hosp.id);
-        refreshPreview();
-      }
-    }
-    renderAlertSelect();
-  });
+registerView('analytics', async () => {
+  if (state.role !== 'admin') return navigate('login');
+  await refreshAdminBootstrap();
+  const data = state.analytics;
+  const k = data.kpis;
+  const maxBlood = Math.max(1, ...Object.values(data.byBloodType).map((v) => v.total));
+  const maxDist = Math.max(1, ...Object.values(data.byDistrict).map((v) => v.total));
 
-  document.getElementById('alertDetailSelect').addEventListener('change', (e) => {
-    const val = e.target.value;
-    state.selectedAlertId = val === 'PREVIEW' ? 'PREVIEW' : Number(val);
-    renderSelectedAlertDetail();
-  });
+  const content = `
+    <div class="kpi-row kpi-row-4">
+      <div class="kpi-card"><div class="kpi-label">Tổng Người hiến</div><div class="kpi-val">${k.totalDonors}</div><div class="kpi-sub">Push: ${k.pushReadyDonors}</div></div>
+      <div class="kpi-card" style="border-left-color:var(--green);"><div class="kpi-label">Sẵn sàng ≥ 84 ngày</div><div class="kpi-val" style="color:var(--green);">${k.eligibleDonors} (${k.eligibilityRatePct}%)</div><div class="kpi-sub">Hồi phục: ${k.cooldownDonors}</div></div>
+      <div class="kpi-card" style="border-left-color:var(--red);"><div class="kpi-label">Ca Khẩn cấp</div><div class="kpi-val" style="color:var(--red);">${k.totalAlerts}</div><div class="kpi-sub">Đang mở: ${k.activeAlerts} • Xong: ${k.fulfilledAlerts}</div></div>
+      <div class="kpi-card" style="border-left-color:var(--primary2);"><div class="kpi-label">Tỷ lệ Chấp nhận</div><div class="kpi-val" style="color:var(--primary2);">${k.responseAcceptRatePct}%</div><div class="kpi-sub">ETA TB: ${k.avgEtaMinutes ?? '—'} phút</div></div>
+    </div>
 
-  ['dbSearchInput', 'dbBloodFilter', 'dbEligFilter'].forEach((id) => {
-    document.getElementById(id).addEventListener('input', renderDonorMasterTable);
-  });
+    <div class="menu-grid-2">
+      <div class="card">
+        <div class="card-title"><span>🩸 Phân bố Nhóm máu &amp; Chu kỳ 84 ngày</span></div>
+        ${Object.entries(data.byBloodType).map(([bt, s]) => `
+          <div class="chart-row">
+            <strong>${esc(bt)}</strong>
+            <div class="bar-track">
+              <div class="bar-seg-eligible" style="width:${(s.eligible / maxBlood) * 100}%"></div>
+              <div class="bar-seg-cooldown" style="width:${(s.cooldown / maxBlood) * 100}%"></div>
+              <div class="bar-seg-off" style="width:${(s.unavailable / maxBlood) * 100}%"></div>
+            </div>
+            <span style="text-align:right;">${s.eligible}/${s.total} ĐK</span>
+          </div>`).join('')}
+      </div>
 
-  document.getElementById('btnExportDonorsCsv').addEventListener('click', () => {
+      <div class="card">
+        <div class="card-title"><span>📍 Mật độ Theo khu vực &amp; Nhật ký Hiến máu</span></div>
+        ${Object.entries(data.byDistrict).sort((a, b) => b[1].total - a[1].total).slice(0, 6).map(([dist, s]) => `
+          <div class="chart-row" style="grid-template-columns:130px 1fr 56px;">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(dist)}</span>
+            <div class="bar-track"><div class="bar-seg-eligible" style="width:${(s.total / maxDist) * 100}%;background:var(--primary2);"></div></div>
+            <span style="text-align:right;">${s.eligible}/${s.total}</span>
+          </div>`).join('')}
+        <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:8px;">
+          <b>Lịch sử Hiến máu Gần nhất:</b>
+          ${data.recentDonations.slice(0, 4).map((l) => `<div class="subpage-sub" style="padding:3px 0;">• <b>${esc(l.full_name)}</b> (${esc(l.blood_type)}) → ${esc(l.hospital_name)} (${esc(l.donated_at)})</div>`).join('') || '<div class="subpage-sub">Chưa có.</div>'}
+        </div>
+      </div>
+    </div>
+  `;
+
+  renderShell({
+    title: 'Phân tích BI & Xuất Báo cáo MIS',
+    sub: 'Thống kê nguồn máu cộng đồng và xuất báo cáo chuẩn A4 / Excel CSV',
+    actionsHtml: `
+      <button id="btnCsvDonors" class="btn btn-outline btn-sm">⬇️ CSV Người hiến</button>
+      <button id="btnCsvAlerts" class="btn btn-outline btn-sm">⬇️ CSV Cảnh báo</button>
+      <button id="btnPrintReport" class="btn btn-accent btn-sm">🖨️ In Báo cáo A4</button>
+    `
+  }, content);
+
+  document.getElementById('btnCsvDonors').addEventListener('click', () => {
     window.open(`/api/export/donors.csv?token=${encodeURIComponent(state.token)}`, '_blank');
   });
-  document.getElementById('btnExportAlertsCsv').addEventListener('click', () => {
+  document.getElementById('btnCsvAlerts').addEventListener('click', () => {
     window.open(`/api/export/alerts.csv?token=${encodeURIComponent(state.token)}`, '_blank');
   });
+  document.getElementById('btnPrintReport').addEventListener('click', printMisReport);
+});
 
-  // Install modal
-  document.getElementById('btnOpenInstallModal').addEventListener('click', openInstallModal);
-  document.getElementById('btnCloseInstallModal').addEventListener('click', () => {
-    document.getElementById('installModal').classList.remove('open');
-  });
-  document.getElementById('btnRefreshQr').addEventListener('click', async () => {
-    const url = document.getElementById('qrUrlInput').value.trim();
-    if (!url) return;
-    const qrRes = await api(`/api/qr?url=${encodeURIComponent(url)}`);
-    document.getElementById('qrImage').src = qrRes.qrDataUrl;
-  });
-  document.getElementById('btnStartTunnel').addEventListener('click', async () => {
-    const btn = document.getElementById('btnStartTunnel');
-    if (btn.dataset.active === '1') {
-      await api('/api/tunnel/stop', { method: 'POST' });
-      await openInstallModal();
-      return;
-    }
-    btn.disabled = true;
-    btn.textContent = '⏳ Đang tạo...';
-    try {
-      const res = await api('/api/tunnel/start', { method: 'POST' });
-      if (res.url) {
-        await openInstallModal();
-        showToast('Đã bật link HTTPS!');
-      }
-    } catch (err) {
-      showToast(err.message);
-    } finally {
-      btn.disabled = false;
-    }
-  });
+function printMisReport() {
+  if (!state.analytics) return;
+  const k = state.analytics.kpis;
+  const printArea = document.getElementById('printArea');
+  printArea.classList.remove('hidden');
+  printArea.innerHTML = `
+    <div style="font-family:'Segoe UI',sans-serif;color:#1E2832;">
+      <h2 style="color:#1F4E79;border-bottom:3px solid #F28C28;padding-bottom:6px;">BÁO CÁO TỔNG HỢP NGUỒN MÁU &amp; ĐIỀU PHỐI BLOODBRIDGE MIS</h2>
+      <p>Ngày xuất: ${new Date().toLocaleString('vi-VN')} • Người lập: ${esc(state.admin?.full_name || 'QTV')}</p>
+      <table border="1" cellspacing="0" cellpadding="6" style="width:100%;border-collapse:collapse;margin-bottom:14px;">
+        <tr><th>Tổng người hiến</th><th>Sẵn sàng (≥ 84d)</th><th>Đang hồi phục</th><th>Tổng ca khẩn</th><th>Tỷ lệ chấp nhận</th></tr>
+        <tr><td>${k.totalDonors}</td><td>${k.eligibleDonors} (${k.eligibilityRatePct}%)</td><td>${k.cooldownDonors}</td><td>${k.totalAlerts}</td><td>${k.responseAcceptRatePct}%</td></tr>
+      </table>
+      <h3>Phân bố theo Nhóm máu</h3>
+      <table border="1" cellspacing="0" cellpadding="6" style="width:100%;border-collapse:collapse;">
+        <tr><th>Nhóm máu</th><th>Tổng hồ sơ</th><th>Đủ điều kiện (≥ 84d)</th><th>Đang hồi phục</th><th>Tạm nghỉ</th></tr>
+        ${Object.entries(state.analytics.byBloodType).map(([bt, s]) => `<tr><td>${esc(bt)}</td><td>${s.total}</td><td>${s.eligible}</td><td>${s.cooldown}</td><td>${s.unavailable}</td></tr>`).join('')}
+      </table>
+    </div>
+  `;
+  window.print();
+}
 
-  // Restore existing session if token exists
+function printCurrentDispatch() {
+  const data = state.lastViewedAlert;
+  if (!data) {
+    showToast('Hãy chọn một ca khẩn cấp đã phát để in phiếu điều phối.', 'err');
+    return;
+  }
+  const { alert, dispatches } = data;
+  const printArea = document.getElementById('printArea');
+  printArea.classList.remove('hidden');
+  printArea.innerHTML = `
+    <div style="font-family:'Segoe UI',sans-serif;color:#1E2832;">
+      <h2 style="color:#1F4E79;border-bottom:3px solid #F28C28;padding-bottom:6px;">PHIẾU ĐIỀU PHỐI MÁU KHẨN CẤP #${alert.id}</h2>
+      <p><b>Bệnh viện:</b> ${esc(alert.hospital_name)} (${esc(alert.hospital_province || '')})<br/>
+      <b>Nhóm máu cần:</b> ${esc(alert.blood_type)} • <b>Số đơn vị:</b> ${alert.units_needed} • <b>Bán kính lọc:</b> ${alert.radius_km} km<br/>
+      <b>Phễu lọc DSS:</b> ${alert.total_checked} hồ sơ → ${alert.blood_matched_count} khớp nhóm → ${alert.eligible_count} đủ 84d → ${alert.radius_matched_count} trong bán kính</p>
+      <table border="1" cellspacing="0" cellpadding="6" style="width:100%;border-collapse:collapse;">
+        <tr><th>Họ tên Người hiến</th><th>SĐT</th><th>Nhóm máu</th><th>Khoảng cách</th><th>Trạng thái phản hồi</th></tr>
+        ${dispatches.map((dp) => `<tr><td>${esc(dp.full_name)}</td><td>${esc(dp.phone)}</td><td>${esc(dp.blood_type)}</td><td>${dp.distance_km} km</td><td>${esc(dp.response_status)}</td></tr>`).join('')}
+      </table>
+    </div>
+  `;
+  window.print();
+}
+
+// ==================== 7. DONOR MOBILE / PORTRAIT + DESKTOP VIEWS ====================
+
+async function loadPublicHospitals() {
+  const res = await api('/api/hospitals');
+  state.hospitals = res.hospitals || [];
+  state.provinces = res.provinces || [];
+  state.vapidPublicKey = res.vapidPublicKey;
+}
+
+async function refreshDonorData() {
+  if (state.role !== 'donor') return;
+  const me = await api('/api/auth/me');
+  state.donor = me.donor;
+  state.vapidPublicKey = me.vapidPublicKey;
+  if (state.hospitals.length === 0) await loadPublicHospitals();
+}
+
+function renderDonorBottomNav(activeSub, badgeCount) {
+  return `
+    <nav class="donor-bottom-nav">
+      <button class="donor-bottom-btn ${activeSub === 'home' ? 'active' : ''}" data-dsub="home"><span>🏠</span><span>Trang chủ</span></button>
+      <button class="donor-bottom-btn ${activeSub === 'alerts' ? 'active' : ''}" data-dsub="alerts">
+        <span class="donor-nav-badge ${badgeCount > 0 ? 'show' : ''}">${badgeCount}</span>
+        <span>🚨</span><span>Khẩn cấp</span>
+      </button>
+      <button class="donor-bottom-btn ${activeSub === 'hospitals' ? 'active' : ''}" data-dsub="hospitals"><span>🏥</span><span>Bệnh viện</span></button>
+      <button class="donor-bottom-btn ${activeSub === 'profile' ? 'active' : ''}" data-dsub="profile"><span>👤</span><span>Hồ sơ</span></button>
+    </nav>
+  `;
+}
+
+function bindDonorBottomNav() {
+  document.querySelectorAll('[data-dsub]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = btn.dataset.dsub;
+      if (s === 'home') navigate('donor_home');
+      else if (s === 'alerts') navigate('donor_alerts');
+      else if (s === 'hospitals') navigate('donor_hospitals');
+      else if (s === 'profile') navigate('donor_profile');
+    });
+  });
+}
+
+registerView('donor_home', async () => {
+  if (state.role !== 'donor') return navigate('login');
+  await refreshDonorData();
+  const inboxRes = await api(`/api/donors/${state.donor.id}/inbox`);
+  const matchedActive = (inboxRes.inbox || []).filter((i) => i.dispatch && i.alert.status === 'ACTIVE').length;
+  const d = state.donor;
+  const elig = d.eligibility;
+
+  const content = `
+    <div class="hero-banner" style="margin-bottom:14px;">
+      <div>
+        <h2>Xin chào, ${esc(d.full_name)}!</h2>
+        <p>Nhóm máu <b>${esc(d.blood_type)}</b> • ${elig.eligible ? '✅ Đủ điều kiện hiến máu' : `⏳ Còn ${elig.daysRemaining} ngày hồi phục (84d)`}</p>
+        <div class="cooldown-track"><div class="cooldown-fill ${elig.eligible ? '' : 'waiting'}" style="width:${elig.progressPct}%;"></div></div>
+        <div style="font-size:11.5px;color:#dbeaf7;">Chu kỳ 84 ngày: ${elig.daysSinceLast ?? 'Chưa hiến'} / 84 ngày</div>
+      </div>
+      <div class="hero-actions">
+        <button id="btnToggleAvail" class="btn ${d.is_available ? 'btn-green' : 'btn-gray'} btn-sm">${d.is_available ? '🟢 Đang Sẵn sàng' : '⚪ Đang Tạm nghỉ'}</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:12px;">
+      <div class="card-title"><span>📡 Định vị GPS &amp; Thông báo Đẩy</span><span class="badge ${d.lat != null ? 'badge-green' : 'badge-orange'}">${d.lat != null ? 'Đã có GPS' : 'Chưa định vị'}</span></div>
+      <div class="subpage-sub" style="margin-bottom:10px;">
+        Tọa độ: <b>${d.lat != null ? `${d.lat.toFixed(5)}, ${d.lng.toFixed(5)} (${esc(d.district)})` : 'Chưa cập nhật'}</b>
+      </div>
+      <button id="btnDonorGps" class="btn btn-blue btn-lg btn-block" style="margin-bottom:10px;">📍 Cập nhật Vị trí GPS Thực tế</button>
+      <div class="form-grid">
+        <button id="btnDonorPush" class="btn btn-green">🔔 Bật Thông báo</button>
+        <button id="btnDonorTestPush" class="btn btn-outline">🧪 Gửi tin thử</button>
+      </div>
+    </div>
+
+    ${matchedActive > 0 ? `<button id="btnQuickViewAlerts" class="btn btn-red btn-lg btn-block">🚨 Bạn có ${matchedActive} Tín hiệu Khẩn cấp đang chờ → Xem ngay</button>` : ''}
+    ${renderDonorBottomNav('home', matchedActive)}
+  `;
+
+  renderShell({ title: 'Cổng Người Hiến Máu', showBack: false, isMobileDonor: true }, content);
+  bindDonorBottomNav();
+
+  document.getElementById('btnToggleAvail').addEventListener('click', async () => {
+    await api(`/api/donors/${d.id}`, { method: 'PATCH', body: JSON.stringify({ is_available: !d.is_available }) });
+    navigate('donor_home');
+  });
+  document.getElementById('btnDonorGps').addEventListener('click', handleUpdateDonorGps);
+  document.getElementById('btnDonorPush').addEventListener('click', handleEnablePush);
+  document.getElementById('btnDonorTestPush').addEventListener('click', handleTestPush);
+  document.getElementById('btnQuickViewAlerts')?.addEventListener('click', () => navigate('donor_alerts'));
+});
+
+registerView('donor_alerts', async () => {
+  if (state.role !== 'donor') return navigate('login');
+  await refreshDonorData();
+  const data = await api(`/api/donors/${state.donor.id}/inbox`);
+  const inbox = data.inbox || [];
+  const matchedActive = inbox.filter((i) => i.dispatch && i.alert.status === 'ACTIVE').length;
+
+  const cardsHtml = inbox.length === 0
+    ? '<div class="card"><p class="subpage-sub">Hiện chưa có tín hiệu cầu cứu nào quanh khu vực của bạn.</p></div>'
+    : inbox.map(({ alert, dispatch, distance_km }) => {
+        const isMatched = Boolean(dispatch);
+        const isActive = alert.status === 'ACTIVE';
+        const gmap = `https://www.google.com/maps/dir/?api=1&destination=${alert.hospital_lat},${alert.hospital_lng}`;
+        return `
+          <div class="alert-card ${isActive ? '' : 'fulfilled'}">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <span class="badge ${isActive ? 'badge-red' : 'badge-green'}">${isActive ? alert.urgency : 'ĐÃ ĐỦ MÁU'}</span>
+              <span class="badge badge-blue">📍 Cách ${distance_km ?? '?'} km</span>
+            </div>
+            <div style="font-size:15px;font-weight:800;color:var(--primary);">Cần nhóm ${esc(alert.blood_type)} • ${esc(alert.hospital_name)}</div>
+            <div class="subpage-sub" style="margin-bottom:8px;">${esc(alert.hospital_address)}</div>
+            ${isMatched && isActive && dispatch.response_status === 'PENDING' ? `
+              <button class="btn btn-green btn-block btn-accept-dp" data-id="${dispatch.id}" style="margin-bottom:6px;">✅ Tôi sẵn sàng hiến (tới trong 15p)</button>
+              <div class="form-grid">
+                <button class="btn btn-outline btn-decline-dp" data-id="${dispatch.id}">Không thể lúc này</button>
+                <a href="${gmap}" target="_blank" rel="noopener" class="btn btn-blue">🗺️ Chỉ đường</a>
+              </div>` : `<a href="${gmap}" target="_blank" rel="noopener" class="btn btn-outline btn-block">🗺️ Mở Google Maps</a>`}
+          </div>`;
+      }).join('');
+
+  renderShell({ title: 'Tín hiệu Khẩn cấp', sub: 'Danh sách ca cần máu phù hợp với bạn', isMobileDonor: true }, `${cardsHtml}${renderDonorBottomNav('alerts', matchedActive)}`);
+  bindDonorBottomNav();
+
+  document.querySelectorAll('.btn-accept-dp').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await api(`/api/dispatches/${btn.dataset.id}/respond`, { method: 'POST', body: JSON.stringify({ response_status: 'ACCEPTED', eta_minutes: 15 }) });
+      showToast('Đã gửi xác nhận đến bệnh viện!', 'ok');
+      navigate('donor_alerts');
+    });
+  });
+  document.querySelectorAll('.btn-decline-dp').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await api(`/api/dispatches/${btn.dataset.id}/respond`, { method: 'POST', body: JSON.stringify({ response_status: 'DECLINED' }) });
+      navigate('donor_alerts');
+    });
+  });
+});
+
+registerView('donor_hospitals', async () => {
+  if (state.role !== 'donor') return navigate('login');
+  await refreshDonorData();
+  const inboxRes = await api(`/api/donors/${state.donor.id}/inbox`);
+  const matchedActive = (inboxRes.inbox || []).filter((i) => i.dispatch && i.alert.status === 'ACTIVE').length;
+
+  const content = `
+    <div class="field" style="margin-bottom:10px;">
+      <select id="donorHospProv">
+        <option value="">Tất cả Tỉnh/Thành phố (gần nhất)</option>
+        ${state.provinces.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}
+      </select>
+    </div>
+    <div id="donorHospCards"></div>
+    ${renderDonorBottomNav('hospitals', matchedActive)}
+  `;
+
+  renderShell({ title: 'Bệnh viện Tiếp nhận gần bạn', sub: 'Tra cứu và chỉ đường tới điểm hiến máu', isMobileDonor: true }, content);
+  bindDonorBottomNav();
+
+  function renderCards() {
+    const prov = document.getElementById('donorHospProv').value;
+    const list = state.hospitals
+      .filter((h) => !prov || h.province === prov)
+      .map((h) => ({ ...h, dist: haversineKm(state.donor.lat, state.donor.lng, h.lat, h.lng) }))
+      .sort((a, b) => (a.dist ?? 999) - (b.dist ?? 999));
+
+    document.getElementById('donorHospCards').innerHTML = list.map((h) => `
+      <div class="hospital-mobile-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:4px;">
+          <b>${esc(h.name)}</b>
+          <span class="badge badge-blue">${h.dist != null ? `${h.dist} km` : 'Chưa có GPS'}</span>
+        </div>
+        <div class="subpage-sub" style="margin-bottom:8px;">${esc(h.province)} • ${esc(h.address)}</div>
+        <div class="form-grid">
+          <a href="tel:${esc(h.hotline.replace(/\s+/g, ''))}" class="btn btn-outline btn-sm">📞 ${esc(h.hotline)}</a>
+          <a href="https://www.google.com/maps/dir/?api=1&destination=${h.lat},${h.lng}" target="_blank" rel="noopener" class="btn btn-blue btn-sm">🗺️ Chỉ đường</a>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  renderCards();
+  document.getElementById('donorHospProv').addEventListener('change', renderCards);
+});
+
+registerView('donor_profile', async () => {
+  if (state.role !== 'donor') return navigate('login');
+  await refreshDonorData();
+  const d = state.donor;
+  const content = `
+    <div class="card" style="margin-bottom:12px;">
+      <div class="card-title"><span>👤 Cập nhật Hồ sơ Cá nhân</span></div>
+      <form id="profForm">
+        <div class="form-grid">
+          <div class="field col-span-2"><label>Họ và tên (*)</label><input id="pfName" value="${esc(d.full_name)}" required /></div>
+          <div class="field"><label>Nhóm máu</label><select id="pfBlood">${['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'].map((bt) => `<option value="${bt}" ${d.blood_type === bt ? 'selected' : ''}>${bt}</option>`).join('')}</select></div>
+          <div class="field"><label>Ngày hiến gần nhất</label><input id="pfDate" type="date" value="${esc(d.last_donation_date || '')}" /></div>
+          <div class="field col-span-2"><label>Khu vực</label><input id="pfDist" value="${esc(d.district)}" /></div>
+        </div>
+        <button type="submit" class="btn btn-green btn-block" style="margin-top:12px;">✓ Lưu thay đổi</button>
+      </form>
+    </div>
+    <button id="btnProfLogout" class="btn btn-red btn-block">🚪 Đăng xuất tài khoản</button>
+    ${renderDonorBottomNav('profile', 0)}
+  `;
+
+  renderShell({ title: 'Hồ sơ Cá nhân', isMobileDonor: true }, content);
+  bindDonorBottomNav();
+
+  document.getElementById('profForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await api(`/api/donors/${d.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        full_name: document.getElementById('pfName').value,
+        blood_type: document.getElementById('pfBlood').value,
+        last_donation_date: document.getElementById('pfDate').value || null,
+        district: document.getElementById('pfDist').value
+      })
+    });
+    showToast('Đã cập nhật hồ sơ!', 'ok');
+    navigate('donor_home');
+  });
+  document.getElementById('btnProfLogout').addEventListener('click', () => doLogout(true));
+});
+
+registerView('guest_hospitals', async () => {
+  if (state.hospitals.length === 0) await loadPublicHospitals();
+  const content = `
+    <div class="hero-banner">
+      <div>
+        <h2>Tra cứu Điểm tiếp nhận Hiến máu BloodBridge</h2>
+        <p>Mạng lưới ${state.hospitals.length} Bệnh viện trên ${state.provinces.length} Tỉnh/Thành phố sẵn sàng tiếp nhận máu khẩn cấp.</p>
+      </div>
+      <div class="hero-actions">
+        <button class="btn btn-green" id="btnGuestReg">📝 Đăng ký Hiến máu</button>
+        <button class="btn btn-accent" id="btnGuestLogin">🔐 Đăng nhập</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title"><span>🏥 Danh sách Bệnh viện theo Vùng/Tỉnh</span></div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Tỉnh/Thành</th><th>Bệnh viện</th><th>Địa chỉ</th><th>Hotline</th></tr></thead>
+          <tbody>
+            ${state.hospitals.map((h) => `<tr><td><span class="badge badge-blue">${esc(h.province)}</span></td><td><b>${esc(h.name)}</b></td><td>${esc(h.address)}</td><td>${esc(h.hotline)}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  renderShell({ title: 'Tra cứu Vãng lai', sub: 'Chế độ chỉ đọc — Đăng nhập để định vị và nhận cảnh báo' }, content);
+  document.getElementById('btnGuestReg').addEventListener('click', openDonorRegisterModal);
+  document.getElementById('btnGuestLogin').addEventListener('click', () => doLogout(false));
+});
+
+registerView('help', async () => {
+  const content = `
+    <div class="menu-grid-2">
+      <div class="card">
+        <div class="card-title"><span>📐 Kiến trúc Hệ thống Thông tin Quản lý (MIS)</span></div>
+        <ul style="padding-left:18px;line-height:1.7;">
+          <li><b>CSDL Quan hệ SQLite (7 bảng):</b> <code>hospitals</code>, <code>donors</code>, <code>admins</code>, <code>push_subscriptions</code>, <code>alerts</code>, <code>alert_dispatches</code>, <code>donation_logs</code>.</li>
+          <li><b>Công thức Haversine:</b> Tính khoảng cách thực tế theo bán kính 1–20 km.</li>
+          <li><b>Quy tắc 84 ngày:</b> Tự động lọc người hiến đủ chu kỳ 12 tuần và khóa tự động ngay sau khi hoàn thành ca hiến.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>📱 Hướng dẫn Kết nối Điện thoại &amp; Windows</span></div>
+        <ul style="padding-left:18px;line-height:1.7;">
+          <li><b>Người hiến (Điện thoại):</b> Đăng ký tài khoản → Cập nhật GPS → Bật Thông báo Đẩy.</li>
+          <li><b>QTV Bệnh viện (Windows):</b> Chọn Vùng/Tỉnh → Chọn Bệnh viện → Kiểm tra Phễu lọc DSS → Phát tín hiệu khẩn cấp.</li>
+        </ul>
+      </div>
+    </div>
+  `;
+  renderShell({ title: 'Trợ giúp & Tài liệu Hệ thống', sub: 'BloodBridge MIS v1.0' }, content);
+});
+
+// ==================== 8. GPS, PUSH, QR MODAL & SSE ====================
+
+function requestBrowserGps() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('Thiết bị không hỗ trợ GPS'));
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }),
+      () => reject(new Error('Không thể lấy tín hiệu GPS (vui lòng cấp quyền Vị trí).')),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+    );
+  });
+}
+
+async function handleUpdateDonorGps() {
+  try {
+    const c = await requestBrowserGps();
+    await api(`/api/donors/${state.donor.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ lat: c.lat, lng: c.lng, district: `GPS thực tế (±${Math.round(c.accuracy)}m)` })
+    });
+    showToast(`Đã cập nhật GPS: ${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}`, 'ok');
+    navigate('donor_home');
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
+}
+
+async function handleEnablePush() {
+  if (!window.isSecureContext) return showToast('Cần mở qua HTTPS (Render hoặc APK) để bật Push Notification.', 'err');
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return showToast('Trình duyệt không hỗ trợ Web Push.', 'err');
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') return showToast('Bạn chưa cấp quyền Thông báo.', 'err');
+    const reg = state.swRegistration || (await navigator.serviceWorker.ready);
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(state.vapidPublicKey) });
+    }
+    await api('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({ donor_id: state.donor.id, subscription: sub.toJSON(), device_label: navigator.userAgent.includes('Mobile') ? 'Điện thoại' : 'Máy tính' })
+    });
+    showToast('Đã kích hoạt Thông báo Đẩy thành công!', 'ok');
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
+}
+
+async function handleTestPush() {
+  try {
+    const res = await api('/api/push/test', { method: 'POST', body: JSON.stringify({ donor_id: state.donor.id }) });
+    showToast(res.pushResult.sent > 0 ? 'Đã gửi Push Notification thật tới thiết bị!' : 'Đã gửi tin thử trong ứng dụng.', 'ok');
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
+}
+
+async function openInstallModal() {
+  const [health, tunnel] = await Promise.all([api('/api/health'), api('/api/tunnel/status')]);
+  const url = tunnel.url || health.suggestedMobileUrl;
+  const qrRes = await api(`/api/qr?url=${encodeURIComponent(url)}`);
+
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal-box" style="width:520px;">
+        <div class="modal-head">
+          <h3>📲 Tải &amp; Kết nối Điện thoại</h3>
+          <button class="btn btn-sm btn-red" id="btnCloseQrModal">✕</button>
+        </div>
+        <div class="modal-body" style="text-align:center;">
+          <img id="qrImg" src="${qrRes.qrDataUrl}" alt="QR Code" style="width:190px;height:190px;border:1px solid var(--border);border-radius:8px;padding:6px;" />
+          <div class="field" style="margin-top:10px;text-align:left;">
+            <label>Đường dẫn truy cập trên điện thoại</label>
+            <input id="qrUrlInp" value="${esc(url)}" readonly />
+          </div>
+          <div style="margin-top:10px;">
+            <button id="btnToggleTunnel" class="btn btn-blue btn-sm">${tunnel.active ? '🛑 Tắt HTTPS Tunnel' : '⚡ Bật Link HTTPS (Mạng nội bộ)'}</button>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-outline" id="btnCloseQrModal2">Đóng</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btnCloseQrModal').addEventListener('click', closeModal);
+  document.getElementById('btnCloseQrModal2').addEventListener('click', closeModal);
+  document.getElementById('btnToggleTunnel').addEventListener('click', async () => {
+    if (tunnel.active) await api('/api/tunnel/stop', { method: 'POST' });
+    else await api('/api/tunnel/start', { method: 'POST' });
+    openInstallModal();
+  });
+}
+
+function setupSSE() {
+  if (state.sse) return;
+  const es = new EventSource('/api/events');
+  state.sse = es;
+  es.onopen = () => {
+    const el = document.getElementById('liveStatus');
+    if (el) { el.classList.remove('offline'); el.textContent = 'Live'; }
+  };
+  es.onerror = () => {
+    const el = document.getElementById('liveStatus');
+    if (el) { el.classList.add('offline'); el.textContent = 'Đang nối...'; }
+  };
+  es.addEventListener('emergency_alert', async (ev) => {
+    const payload = JSON.parse(ev.data);
+    if (state.role === 'donor' && state.donor && payload.matchedDonorIds?.includes(state.donor.id)) {
+      playAlertBeep();
+      navigator.vibrate?.([250, 100, 250]);
+      showToast(`🚨 KHẨN CẤP ${payload.alert.blood_type}: ${payload.alert.hospital_name}`, 'err');
+      navigate('donor_alerts');
+    } else if (state.role === 'admin') {
+      state.selectedAlertId = payload.alert.id;
+      await refreshAdminBootstrap();
+      if (state.view === 'dispatch') renderAlertSelect();
+      else if (state.view === 'dashboard') navigate('dashboard');
+    }
+  });
+}
+
+async function init() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').then((reg) => { state.swRegistration = reg; }).catch(() => {});
+  }
+
   if (state.token) {
     try {
       const me = await api('/api/auth/me');
       setSession(state.token, me.role, me.role === 'donor' ? me.donor : me.admin);
       state.vapidPublicKey = me.vapidPublicKey;
-      renderShellVisibility();
-      if (me.role === 'donor') {
-        await refreshDonorView();
-      } else {
-        await refreshAdminBootstrap();
-        switchAdminTab('dispatch');
-      }
       setupSSE();
-      return;
+      if (me.role === 'admin') {
+        await refreshAdminBootstrap();
+        return navigate('dashboard');
+      }
+      await loadPublicHospitals();
+      return navigate('donor_home');
     } catch {
-      logout(false);
+      doLogout(false);
+      return;
     }
   }
-
-  renderShellVisibility();
+  await navigate('login');
 }
 
 init().catch((err) => {
   console.error(err);
-  showToast(`Lỗi khởi tạo: ${err.message}`);
+  showToast(err.message, 'err');
 });

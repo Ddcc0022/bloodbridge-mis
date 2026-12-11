@@ -137,11 +137,57 @@ function drawBloodBridgeIcon(size) {
   return encodePNG(size, size, buf);
 }
 
+function drawLoginBanner(width, height) {
+  const buf = Buffer.alloc(width * height * 4);
+  const cx = width / 2;
+  const cy = height * 0.42;
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const t = y / height;
+      const r = Math.round(22 + t * 14);
+      const g = Math.round(59 + t * 22);
+      const b = Math.round(96 + t * 28);
+      setPixel(buf, width, x, y, r, g, b, 255);
+
+      const dist = Math.hypot(x - cx, y - cy);
+      if (Math.abs(dist - 88) < 1.8 || Math.abs(dist - 128) < 1.3 || Math.abs(dist - 166) < 1.0) {
+        setPixel(buf, width, x, y, 242, 140, 40, 170);
+      }
+
+      const nx = (x - cx) / 48;
+      const ny = (y - cy) / 48;
+      let insideDrop = false;
+      const dropY = ny - 0.1;
+      if (dropY >= -0.85 && dropY <= 0.65) {
+        if (dropY < 0.05) {
+          const halfW = ((dropY + 0.85) / 0.9) * 0.56;
+          if (Math.abs(nx) <= halfW) insideDrop = true;
+        } else if (Math.hypot(nx, dropY - 0.05) <= 0.56) {
+          insideDrop = true;
+        }
+      }
+
+      if (insideDrop) {
+        const inPlusH = Math.abs(nx) < 0.24 && Math.abs(dropY - 0.14) < 0.08;
+        const inPlusV = Math.abs(nx) < 0.08 && Math.abs(dropY - 0.14) < 0.24;
+        if (inPlusH || inPlusV) {
+          setPixel(buf, width, x, y, 255, 255, 255, 255);
+        } else {
+          setPixel(buf, width, x, y, 192, 57, 43, 255);
+        }
+      }
+    }
+  }
+  return encodePNG(width, height, buf);
+}
+
 function ensureIcons(iconsDir) {
   const targets = [
     { name: 'icon-192.png', size: 192 },
     { name: 'icon-512.png', size: 512 },
-    { name: 'badge-72.png', size: 72 }
+    { name: 'badge-72.png', size: 72 },
+    { name: 'login-banner.png', width: 380, height: 480 }
   ];
   if (targets.every((item) => fs.existsSync(path.join(iconsDir, item.name)))) {
     return;
@@ -150,7 +196,11 @@ function ensureIcons(iconsDir) {
   for (const item of targets) {
     const filePath = path.join(iconsDir, item.name);
     if (!fs.existsSync(filePath)) {
-      fs.writeFileSync(filePath, drawBloodBridgeIcon(item.size));
+      if (item.width) {
+        fs.writeFileSync(filePath, drawLoginBanner(item.width, item.height));
+      } else {
+        fs.writeFileSync(filePath, drawBloodBridgeIcon(item.size));
+      }
     }
   }
 }
