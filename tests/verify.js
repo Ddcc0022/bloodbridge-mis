@@ -173,4 +173,10 @@ test('End-to-end role-based flow: donor register/login, admin QTV login, dispatc
   // 7. Admin exports CSV with token query param
   const csvText = await fetch(`${baseUrl}/api/export/donors.csv?token=${encodeURIComponent(adminToken)}`).then((r) => r.text());
   assert.ok(csvText.includes('Nguyen Mobile Donor'));
+
+  // 8. Reverse geocode endpoint validates inputs and returns structured address/fallback
+  const badGeo = await fetch(`${baseUrl}/api/geocode/reverse?lat=abc&lng=106`);
+  assert.equal(badGeo.status, 400);
+  const okGeo = await fetch(`${baseUrl}/api/geocode/reverse?lat=10.7568&lng=106.6634`).then((r) => r.json());
+  assert.ok(okGeo.district && okGeo.address_note);
 });

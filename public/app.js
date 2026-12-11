@@ -38,6 +38,11 @@ const state = {
   // Map & Connectivity
   swRegistration: null,
   sse: null,
+  gpsTimerId: null,
+  gpsSyncing: false,
+  lastGpsSyncAt: null,
+  lastGeocodedCoords: null,
+  gpsLastError: null,
   map: null,
   mapLayers: { tile: null, circle: null, hospitalMarker: null, donorLayer: null },
   tileErrors: 0,
@@ -175,12 +180,16 @@ function setSession(token, role, userObj) {
 }
 
 function doLogout(notify = true) {
+  stopDonorAutoGps();
   state.token = null;
   state.role = null;
   state.donor = null;
   state.admin = null;
   state.bootstrap = null;
   state.analytics = null;
+  state.lastGpsSyncAt = null;
+  state.lastGeocodedCoords = null;
+  state.gpsLastError = null;
   localStorage.removeItem('bb_token');
   if (state.sse) {
     state.sse.close();
@@ -353,6 +362,7 @@ registerView('login', async () => {
         setSession(res.token, 'donor', res.donor);
         await loadPublicHospitals();
         setupSSE();
+        startDonorAutoGps();
         showToast(`Chào mừng ${res.donor.full_name}!`);
         navigate('donor_home');
       }
@@ -429,16 +439,35 @@ function openDonorRegisterModal() {
 
   document.getElementById('btnCloseRegModal').addEventListener('click', closeModal);
   document.getElementById('btnCancelRegModal').addEventListener('click', closeModal);
-  document.getElementById('btnModalRegGps').addEventListener('click', async () => {
+
+  async function fillRegGps(showSuccessToast = false) {
+    const noteEl = document.getElementById('regGpsNote');
+    if (noteEl) noteEl.textContent = '⏳ Đang tự động định vị GPS & lấy địa chỉ...';
     try {
       const c = await requestBrowserGps();
-      document.getElementById('regLat').value = c.lat;
-      document.getElementById('regLng').value = c.lng;
-      document.getElementById('regGpsNote').textContent = `Đã lấy GPS: ${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`;
+      const geo = await api(`/api/geocode/reverse?lat=${c.lat}&lng=${c.lng}`);
+      const latEl = document.getElementById('regLat');
+      const lngEl = document.getElementById('regLng');
+      const distEl = document.getElementById('regDistrict');
+      if (latEl && lngEl) {
+        latEl.value = c.lat;
+        lngEl.value = c.lng;
+      }
+      if (distEl && !distEl.value.trim()) {
+        distEl.value = geo.district;
+      }
+      if (noteEl) {
+        noteEl.textContent = `✅ Đã định vị tự động: ${geo.address_note || geo.district} (${c.lat.toFixed(5)}, ${c.lng.toFixed(5)})`;
+      }
+      if (showSuccessToast) showToast('Đã cập nhật vị trí GPS!', 'ok');
     } catch (err) {
-      showToast(err.message, 'err');
+      if (noteEl) noteEl.textContent = `Chưa lấy được GPS tự động (${err.message}). Bạn có thể bấm lại nút Lấy GPS.`;
+      if (showSuccessToast) showToast(err.message, 'err');
     }
-  });
+  }
+
+  fillRegGps(false);
+  document.getElementById('btnModalRegGps').addEventListener('click', () => fillRegGps(true));
 
   document.getElementById('regModalForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -462,6 +491,7 @@ function openDonorRegisterModal() {
       setSession(res.token, 'donor', res.donor);
       await loadPublicHospitals();
       setupSSE();
+      startDonorAutoGps();
       showToast(`Đăng ký thành công! Chào mừng ${res.donor.full_name}.`);
       navigate('donor_home');
     } catch (err) {
@@ -1826,11 +1856,17 @@ registerView('donor_home', async () => {
     </div>
 
     <div class="card" style="margin-bottom:12px;">
-      <div class="card-title"><span>📡 Định vị GPS &amp; Thông báo Đẩy</span><span class="badge ${d.lat != null ? 'badge-green' : 'badge-orange'}">${d.lat != null ? 'Đã có GPS' : 'Chưa định vị'}</span></div>
-      <div class="subpage-sub" style="margin-bottom:10px;">
-        Tọa độ: <b>${d.lat != null ? `${d.lat.toFixed(5)}, ${d.lng.toFixed(5)} (${esc(d.district)})` : 'Chưa cập nhật'}</b>
+      <div class="card-title">
+        <span>📡 Định vị GPS Tự động (30s) &amp; Thông báo</span>
+        <span id="gpsLiveBadge" class="badge ${d.lat != null ? 'badge-green' : 'badge-orange'}">${d.lat != null ? '🔄 Tự động mỗi 30s' : 'Đang dò GPS...'}</span>
       </div>
-      <button id="btnDonorGps" class="btn btn-blue btn-lg btn-block" style="margin-bottom:10px;">📍 Cập nhật Vị trí GPS Thực tế</button>
+      <div id="gpsLiveAddress" style="font-size:13px;font-weight:700;color:var(--primary);margin-bottom:4px;">
+        📍 ${esc(d.address_note || d.district || 'Chưa xác định địa chỉ')}
+      </div>
+      <div id="gpsLiveDisplay" class="subpage-sub" style="margin-bottom:10px;">
+        Tọa độ: <b>${d.lat != null ? `${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}` : 'Đang lấy tọa độ...'}</b>${state.lastGpsSyncAt ? ` • Đồng bộ lúc ${state.lastGpsSyncAt}` : ''}
+      </div>
+      <button id="btnDonorGps" class="btn btn-blue btn-lg btn-block" style="margin-bottom:10px;">🔄 Đồng bộ GPS &amp; Địa chỉ ngay</button>
       <div class="form-grid">
         <button id="btnDonorPush" class="btn btn-green">🔔 Bật Thông báo</button>
         <button id="btnDonorTestPush" class="btn btn-outline">🧪 Gửi tin thử</button>
@@ -2055,18 +2091,90 @@ function requestBrowserGps() {
   });
 }
 
-async function handleUpdateDonorGps() {
+async function syncDonorGps(manual = false) {
+  if (state.role !== 'donor' || !state.donor || state.gpsSyncing) return;
+  state.gpsSyncing = true;
   try {
     const c = await requestBrowserGps();
-    await api(`/api/donors/${state.donor.id}`, {
+    const movedEnough =
+      !state.lastGeocodedCoords ||
+      Math.abs(c.lat - state.lastGeocodedCoords.lat) > 0.0008 ||
+      Math.abs(c.lng - state.lastGeocodedCoords.lng) > 0.0008;
+
+    let district = state.donor.district;
+    let addressNote = state.donor.address_note;
+
+    if (movedEnough || !district || district.startsWith('GPS')) {
+      const geo = await api(`/api/geocode/reverse?lat=${c.lat}&lng=${c.lng}`);
+      district = geo.district;
+      addressNote = geo.address_note;
+      state.lastGeocodedCoords = { lat: c.lat, lng: c.lng };
+    }
+
+    const res = await api(`/api/donors/${state.donor.id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ lat: c.lat, lng: c.lng, district: `GPS thực tế (±${Math.round(c.accuracy)}m)` })
+      body: JSON.stringify({
+        lat: c.lat,
+        lng: c.lng,
+        district,
+        address_note: addressNote
+      })
     });
-    showToast(`Đã cập nhật GPS: ${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}`, 'ok');
-    navigate('donor_home');
+
+    state.donor = res.donor;
+    state.gpsLastError = null;
+    state.lastGpsSyncAt = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+    updateDonorGpsWidgets();
+
+    if (manual) {
+      showToast(`Đã đồng bộ GPS & địa chỉ: ${district}`, 'ok');
+    }
   } catch (err) {
-    showToast(err.message, 'err');
+    state.gpsLastError = err.message;
+    updateDonorGpsWidgets();
+    if (manual) showToast(err.message, 'err');
+  } finally {
+    state.gpsSyncing = false;
   }
+}
+
+function updateDonorGpsWidgets() {
+  const badge = document.getElementById('gpsLiveBadge');
+  const addrEl = document.getElementById('gpsLiveAddress');
+  const dispEl = document.getElementById('gpsLiveDisplay');
+  const d = state.donor;
+  if (!d || !badge || !addrEl || !dispEl) return;
+
+  if (state.gpsLastError && d.lat == null) {
+    badge.className = 'badge badge-orange';
+    badge.textContent = 'Cần cấp quyền GPS';
+  } else {
+    badge.className = 'badge badge-green';
+    badge.textContent = '🔄 Tự động mỗi 30s';
+  }
+
+  addrEl.textContent = `📍 ${d.address_note || d.district || 'Đang xác định địa chỉ...'}`;
+  dispEl.innerHTML = `Tọa độ: <b>${d.lat != null ? `${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}` : 'Đang lấy tọa độ...'}</b>${state.lastGpsSyncAt ? ` • Đồng bộ lúc ${state.lastGpsSyncAt}` : ''}`;
+}
+
+function startDonorAutoGps() {
+  stopDonorAutoGps();
+  if (state.role !== 'donor') return;
+  syncDonorGps(false);
+  state.gpsTimerId = setInterval(() => {
+    syncDonorGps(false);
+  }, 30000);
+}
+
+function stopDonorAutoGps() {
+  if (state.gpsTimerId) {
+    clearInterval(state.gpsTimerId);
+    state.gpsTimerId = null;
+  }
+}
+
+async function handleUpdateDonorGps() {
+  await syncDonorGps(true);
 }
 
 async function handleEnablePush() {
@@ -2181,6 +2289,7 @@ async function init() {
         return navigate('dashboard');
       }
       await loadPublicHospitals();
+      startDonorAutoGps();
       return navigate('donor_home');
     } catch {
       doLogout(false);

@@ -468,6 +468,55 @@ function createApp(options = {}) {
     return res.json({ role: 'donor', donor, vapidPublicKey: vapidKeys.publicKey });
   });
 
+  const geocodeCache = new Map();
+
+  app.get('/api/geocode/reverse', async (req, res) => {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ error: 'Tọa độ lat/lng không hợp lệ' });
+    }
+
+    const cacheKey = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+    if (geocodeCache.has(cacheKey)) {
+      return res.json(geocodeCache.get(cacheKey));
+    }
+
+    const fallback = {
+      district: `GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+      address_note: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+      fallback: true
+    };
+
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&accept-language=vi`;
+      const resp = await fetch(url, {
+        headers: { 'User-Agent': 'BloodBridgeMIS/1.0 (https://bloodbridge-mis.onrender.com)' },
+        signal: AbortSignal.timeout(3500)
+      });
+      if (!resp.ok) {
+        return res.json(fallback);
+      }
+      const data = await resp.json();
+      const addr = data.address || {};
+      const districtParts = [
+        addr.suburb || addr.quarter || addr.village || addr.town,
+        addr.city_district || addr.district || addr.county,
+        addr.city || addr.state
+      ].filter(Boolean);
+
+      const district = districtParts.length > 0
+        ? [...new Set(districtParts)].slice(0, 2).join(', ')
+        : fallback.district;
+      const address_note = data.display_name || district;
+      const result = { district, address_note, fallback: false };
+      geocodeCache.set(cacheKey, result);
+      return res.json(result);
+    } catch {
+      return res.json(fallback);
+    }
+  });
+
   function getHospitalsAndProvinces() {
     const hospitals = db.prepare('SELECT * FROM hospitals ORDER BY id ASC').all();
     const provinces = [...new Set(hospitals.map((h) => h.province).filter(Boolean))];
