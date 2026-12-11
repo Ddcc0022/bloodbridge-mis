@@ -3,7 +3,8 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const express = require('express');
 const webpush = require('web-push');
-const firebaseAdmin = require('firebase-admin');
+const { initializeApp, getApps, cert } = require('firebase-admin/app');
+const { getMessaging } = require('firebase-admin/messaging');
 const QRCode = require('qrcode');
 
 let fcmEnabled = false;
@@ -13,8 +14,11 @@ function initFirebaseAdmin() {
   try {
     const jsonText = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
     const cred = JSON.parse(jsonText);
-    if (firebaseAdmin.apps.length === 0) {
-      firebaseAdmin.initializeApp({ credential: firebaseAdmin.credential.cert(cred) });
+    if (typeof cred.private_key === 'string') {
+      cred.private_key = cred.private_key.replace(/\\n/g, '\n');
+    }
+    if (getApps().length === 0) {
+      initializeApp({ credential: cert(cred) });
     }
     fcmEnabled = true;
     console.log('[FCM] Firebase Admin initialized for background Android push notifications.');
@@ -231,7 +235,7 @@ function createApp(options = {}) {
             continue;
           }
           const fcmToken = sub.endpoint.slice(6);
-          await firebaseAdmin.messaging().send({
+          await getMessaging().send({
             token: fcmToken,
             notification: {
               title: payload.title,
