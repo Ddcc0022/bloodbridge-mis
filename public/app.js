@@ -897,6 +897,9 @@ function renderDispatchBloodButtons() {
   grid.querySelectorAll('.blood-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.selectedBloodType = btn.dataset.bt;
+      state.selectedAlertId = 'PREVIEW';
+      const detailSel = document.getElementById('alertDetailSelect');
+      if (detailSel) detailSel.value = 'PREVIEW';
       renderDispatchBloodButtons();
       refreshDispatchPreview();
     });
@@ -1114,46 +1117,67 @@ async function renderSelectedAlertDetail() {
       if (first) targetHospId = first.id;
     }
 
-    const previewData = await api('/api/alerts/preview', {
-      method: 'POST',
-      body: JSON.stringify({
-        hospital_id: targetHospId,
-        blood_type: state.selectedBloodType,
-        component: state.alertComponent,
-        match_mode: state.alertMatchMode,
-        radius_km: state.alertRadius,
-        custom_lat: state.customOrigin.enabled && state.detailHospitalId === 'ALL' ? state.customOrigin.lat : null,
-        custom_lng: state.customOrigin.enabled && state.detailHospitalId === 'ALL' ? state.customOrigin.lng : null
-      })
-    });
+    const canReuseStatePreview =
+      state.preview &&
+      state.preview.hospital?.id === targetHospId &&
+      state.preview.matched;
 
-    const { hospital, funnel, matched } = previewData;
+    const previewData = canReuseStatePreview
+      ? state.preview
+      : await api('/api/alerts/preview', {
+          method: 'POST',
+          body: JSON.stringify({
+            hospital_id: targetHospId,
+            blood_type: state.selectedBloodType,
+            component: state.alertComponent,
+            match_mode: state.alertMatchMode,
+            radius_km: state.alertRadius,
+            custom_lat: state.customOrigin.enabled && state.detailHospitalId === 'ALL' ? state.customOrigin.lat : null,
+            custom_lng: state.customOrigin.enabled && state.detailHospitalId === 'ALL' ? state.customOrigin.lng : null
+          })
+        });
+
+    const { hospital, funnel, matched, excluded = [] } = previewData;
+    const sameBloodOthers = excluded.filter((d) => d.blood_match);
+    const allSameBlood = [...matched, ...sameBloodOthers];
+
     container.innerHTML = `
       <div style="margin-bottom:8px;">
         <span class="badge badge-blue">DỰ KIẾN LỌC TRỰC TIẾP</span>
         <strong style="margin-left:6px;color:var(--primary);">${esc(hospital.name)}</strong>
         <span class="badge badge-gray" style="margin-left:4px;">${esc(hospital.province || '')}</span>
-        <div class="subpage-sub" style="margin-top:2px;">Nhóm ${esc(state.selectedBloodType)} • Bán kính ${state.alertRadius} km</div>
+        <div class="subpage-sub" style="margin-top:2px;">Nhóm <b>${esc(state.selectedBloodType)}</b> • Bán kính ${state.alertRadius} km • Tổng cộng ${allSameBlood.length} người cùng nhóm máu trong hệ thống</div>
       </div>
       <div class="funnel-grid">
         <div class="funnel-step"><strong>${funnel.total_checked}</strong><span>Tổng hồ sơ DB</span></div>
-        <div class="funnel-step"><strong>${funnel.blood_matched_count}</strong><span>Khớp nhóm máu</span></div>
+        <div class="funnel-step"><strong>${funnel.blood_matched_count}</strong><span>Khớp nhóm ${esc(state.selectedBloodType)}</span></div>
         <div class="funnel-step"><strong>${funnel.eligible_count}</strong><span>Đủ ≥ 84 ngày</span></div>
         <div class="funnel-step highlight"><strong>${funnel.radius_matched_count}</strong><span>Trong ${state.alertRadius} km</span></div>
       </div>
-      <div class="table-wrap" style="max-height:260px;">
+      <div class="table-wrap" style="max-height:280px;">
         <table class="data-table">
-          <thead><tr><th>Ứng viên phù hợp</th><th>Nhóm</th><th>Khoảng cách</th><th>Khu vực</th><th>Trạng thái</th></tr></thead>
+          <thead><tr><th>Người hiến cùng nhóm ${esc(state.selectedBloodType)}</th><th>Nhóm</th><th>Cách BV</th><th>Khu vực</th><th>Trạng thái lọc</th></tr></thead>
           <tbody>
-            ${matched.length === 0 ? '<tr><td colspan="5" class="subpage-sub">Chưa có ứng viên khớp trong bán kính này.</td></tr>' : matched.map((m) => `
-              <tr>
+            ${allSameBlood.length === 0 ? '<tr><td colspan="5" class="subpage-sub">Chưa có người hiến nào thuộc nhóm máu này trong cơ sở dữ liệu.</td></tr>' : allSameBlood.map((m) => {
+              let statusBadge = '<span class="badge badge-green">✅ Sẵn sàng nhận tin</span>';
+              if (!m.matched) {
+                if (m.stage_failed === 'cooldown_84d') {
+                  statusBadge = `<span class="badge badge-orange">⏳ Còn ${m.eligibility?.daysRemaining ?? '?'} ngày (84d)</span>`;
+                } else if (m.stage_failed === 'radius') {
+                  statusBadge = `<span class="badge badge-gray">📍 Ngoài bán kính ${state.alertRadius} km</span>`;
+                } else {
+                  statusBadge = '<span class="badge badge-gray">⚪ Đang tạm nghỉ</span>';
+                }
+              }
+              return `
+              <tr style="${m.matched ? 'background:#f0fdf4;' : ''}">
                 <td><b>${esc(m.full_name)}</b><br/><span class="subpage-sub">${esc(m.phone)}</span></td>
                 <td><span class="badge badge-red">${esc(m.blood_type)}</span></td>
-                <td><b>${m.distance_km} km</b></td>
+                <td><b>${m.distance_km != null ? `${m.distance_km} km` : '—'}</b></td>
                 <td>${esc(m.district)}</td>
-                <td><span class="badge badge-green">Sẵn sàng</span></td>
-              </tr>
-            `).join('')}
+                <td>${statusBadge}</td>
+              </tr>`;
+            }).join('')}
           </tbody>
         </table>
       </div>
