@@ -2233,11 +2233,11 @@ async function checkDonorAlertsBackground() {
         newAlertTriggered = true;
         await fireNativeNotification({
           id: item.alert.id,
-          title: `🚨 KHẨN CẤP ${item.alert.blood_type} (${item.distance_km ?? '?'} km)`,
-          body: `${item.alert.hospital_name} đang cần gấp ${item.alert.units_needed} đơn vị ${item.alert.blood_type}. Bấm để phản hồi!`,
+          title: `🩸 Cần sự giúp đỡ khẩn — Nhóm ${item.alert.blood_type} (${item.distance_km ?? '?'} km)`,
+          body: `Kính mong bạn hỗ trợ! ${item.alert.hospital_name} đang rất cần ${item.alert.units_needed} đơn vị máu ${item.alert.blood_type} để cứu giúp người bệnh. Nếu thuận tiện, xin mở ứng dụng phản hồi giúp nhé. Xin cảm ơn!`,
           alertId: item.alert.id
         });
-        showToast(`🚨 KHẨN CẤP ${item.alert.blood_type}: ${item.alert.hospital_name}`, 'err');
+        showToast(`🩸 Kính mong hỗ trợ nhóm ${item.alert.blood_type} tại ${item.alert.hospital_name}`, 'err');
       }
     }
     if (newAlertTriggered) {
@@ -2407,11 +2407,11 @@ function setupSSE() {
       navigator.vibrate?.([250, 100, 250]);
       await fireNativeNotification({
         id: payload.alert.id,
-        title: `🚨 KHẨN CẤP ${payload.alert.blood_type}`,
-        body: `${payload.alert.hospital_name} đang cần gấp ${payload.alert.units_needed} đơn vị ${payload.alert.blood_type}!`,
+        title: `🩸 Cần sự giúp đỡ khẩn — Nhóm ${payload.alert.blood_type}`,
+        body: `Kính mong bạn hỗ trợ! ${payload.alert.hospital_name} đang rất cần ${payload.alert.units_needed} đơn vị máu ${payload.alert.blood_type} để cứu giúp người bệnh. Nếu thuận tiện, xin mở ứng dụng phản hồi giúp nhé. Xin cảm ơn!`,
         alertId: payload.alert.id
       });
-      showToast(`🚨 KHẨN CẤP ${payload.alert.blood_type}: ${payload.alert.hospital_name}`, 'err');
+      showToast(`🩸 Kính mong hỗ trợ nhóm ${payload.alert.blood_type} tại ${payload.alert.hospital_name}`, 'err');
       navigate('donor_alerts');
     } else if (state.role === 'admin') {
       state.selectedAlertId = payload.alert.id;

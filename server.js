@@ -770,8 +770,8 @@ function createApp(options = {}) {
       }
 
       const payload = {
-        title: `BloodBridge Test — Nhóm máu ${donor.blood_type}`,
-        body: `Xin chào ${donor.full_name}! Thiết bị này đã kết nối thành công hệ thống cảnh báo khẩn cấp.`,
+        title: `🩸 BloodBridge — Cảm ơn tấm lòng của bạn`,
+        body: `Xin chào ${donor.full_name}! Thiết bị đã sẵn sàng tiếp nhận lời kêu gọi hỗ trợ hiến máu khẩn cấp (nhóm ${donor.blood_type}) gần bạn.`,
         tag: `test-${donorId}`,
         url: '/?tab=donor'
       };
@@ -893,9 +893,10 @@ function createApp(options = {}) {
       const dispatches = [];
 
       for (const candidate of evaluation.matched) {
+        const compName = component === 'platelet' ? 'Tiểu cầu' : 'Máu toàn phần';
         const pushPayload = {
-          title: `KHẨN CẤP ${blood_type} (${candidate.distance_km} km) — ${hospital.name}`,
-          body: `Cần gấp ${units_needed} đơn vị ${component === 'platelet' ? 'Tiểu cầu' : 'Máu toàn phần'} ${blood_type}. ${patient_note || 'Vui lòng phản hồi ngay nếu bạn có thể hỗ trợ!'}`,
+          title: `🩸 Cần sự giúp đỡ khẩn — Nhóm ${blood_type} (${candidate.distance_km} km)`,
+          body: `Kính mong bạn hỗ trợ! ${hospital.name} đang rất cần ${units_needed} đơn vị ${compName} ${blood_type} để cứu giúp người bệnh.${patient_note ? ` (${patient_note})` : ''} Nếu thuận tiện, xin hãy mở ứng dụng phản hồi giúp nhé. Xin chân thành cảm ơn!`,
           tag: `alert-${alertId}`,
           alertId,
           donorId: candidate.id,
