@@ -430,9 +430,13 @@
           </div>
 
           <div class="card">
-            <div class="card-title">
+            <div class="card-title" style="margin-bottom: 10px;">
               <span>📋 Phễu Lọc &amp; Trạng thái Điều phối Ca Khẩn cấp</span>
-              <select id="alertDetailSelect" class="form-control" style="max-width: 320px; padding: 6px 10px; font-size: 0.82rem;"></select>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-bottom: 12px;">
+              <select id="detailProvinceFilter" class="form-control" style="padding: 6px 10px; font-size: 0.82rem;"></select>
+              <select id="detailHospitalFilter" class="form-control" style="padding: 6px 10px; font-size: 0.82rem;"></select>
+              <select id="alertDetailSelect" class="form-control" style="padding: 6px 10px; font-size: 0.82rem;"></select>
             </div>
             <div id="selectedAlertDetail"></div>
           </div>

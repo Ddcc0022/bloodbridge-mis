@@ -10,6 +10,8 @@ const state = {
   bootstrap: null,
   analytics: null,
   selectedAlertId: null,
+  detailProvince: 'ALL',
+  detailHospitalId: 'ALL',
   selectedProvince: 'TP. Hồ Chí Minh',
   selectedBloodType: 'O-',
   customOrigin: { enabled: false, lat: null, lng: null },
@@ -551,8 +553,8 @@ async function refreshAdminBootstrap() {
   state.hospitals = data.hospitals || [];
 
   const alerts = data.alerts || [];
-  if (!state.selectedAlertId || !alerts.some((a) => a.id === state.selectedAlertId)) {
-    state.selectedAlertId = alerts[0]?.id || null;
+  if (!state.selectedAlertId || (state.selectedAlertId !== 'PREVIEW' && !alerts.some((a) => a.id === state.selectedAlertId))) {
+    state.selectedAlertId = alerts[0]?.id ?? 'PREVIEW';
   }
 
   renderHospitalSelect();
@@ -663,6 +665,9 @@ async function refreshPreview() {
   if (state.adminTab === 'dispatch') {
     initOrUpdateMap();
   }
+  if (state.selectedAlertId === 'PREVIEW') {
+    renderSelectedAlertDetail();
+  }
 }
 
 function initOrUpdateMap() {
@@ -746,26 +751,126 @@ function initOrUpdateMap() {
 }
 
 function renderAlertSelect() {
-  const select = document.getElementById('alertDetailSelect');
-  const alerts = state.bootstrap?.alerts || [];
-  if (alerts.length === 0) {
-    select.innerHTML = '<option value="">Chưa có cảnh báo nào</option>';
-    document.getElementById('selectedAlertDetail').innerHTML = '<p class="brand-sub">Chưa có tín hiệu nào.</p>';
-    return;
+  const provFilter = document.getElementById('detailProvinceFilter');
+  const hospFilter = document.getElementById('detailHospitalFilter');
+  const alertSelect = document.getElementById('alertDetailSelect');
+
+  const hospitals = state.bootstrap?.hospitals || [];
+  const provinces = state.bootstrap?.provinces || [...new Set(hospitals.map((h) => h.province).filter(Boolean))];
+  const allAlerts = state.bootstrap?.alerts || [];
+
+  provFilter.innerHTML = [
+    `<option value="ALL" ${state.detailProvince === 'ALL' ? 'selected' : ''}>Tất cả Tỉnh / Thành (${provinces.length})</option>`,
+    ...provinces.map((p) => `<option value="${esc(p)}" ${state.detailProvince === p ? 'selected' : ''}>${esc(p)}</option>`)
+  ].join('');
+
+  const scopedHospitals =
+    state.detailProvince === 'ALL'
+      ? hospitals
+      : hospitals.filter((h) => h.province === state.detailProvince);
+
+  if (state.detailHospitalId !== 'ALL' && !scopedHospitals.some((h) => String(h.id) === String(state.detailHospitalId))) {
+    state.detailHospitalId = 'ALL';
   }
-  select.innerHTML = alerts
-    .map(
-      (a) => `<option value="${a.id}" ${a.id === state.selectedAlertId ? 'selected' : ''}>
-        #${a.id} • ${esc(a.blood_type)} (${a.radius_km} km) — ${esc(a.hospital_code)} [${a.status}]
+
+  hospFilter.innerHTML = [
+    `<option value="ALL" ${state.detailHospitalId === 'ALL' ? 'selected' : ''}>Tất cả Bệnh viện (${scopedHospitals.length})</option>`,
+    ...scopedHospitals.map((h) => `<option value="${h.id}" ${String(state.detailHospitalId) === String(h.id) ? 'selected' : ''}>${esc(h.name)}</option>`)
+  ].join('');
+
+  const filteredAlerts = allAlerts.filter((a) => {
+    if (state.detailProvince !== 'ALL' && a.hospital_province !== state.detailProvince) return false;
+    if (state.detailHospitalId !== 'ALL' && String(a.hospital_id) !== String(state.detailHospitalId)) return false;
+    return true;
+  });
+
+  const options = [
+    `<option value="PREVIEW" ${state.selectedAlertId === 'PREVIEW' ? 'selected' : ''}>📡 Phễu dự kiến (Theo Tỉnh & BV đang chọn)</option>`,
+    ...filteredAlerts.map(
+      (a) => `<option value="${a.id}" ${String(a.id) === String(state.selectedAlertId) ? 'selected' : ''}>
+        #${a.id} • ${esc(a.blood_type)} (${a.radius_km} km) — ${esc(a.hospital_name)} (${esc(a.hospital_province || '')}) [${a.status}]
       </option>`
     )
-    .join('');
+  ];
+
+  alertSelect.innerHTML = options.join('');
+
+  if (state.selectedAlertId !== 'PREVIEW' && !filteredAlerts.some((a) => String(a.id) === String(state.selectedAlertId))) {
+    state.selectedAlertId = filteredAlerts[0]?.id ?? 'PREVIEW';
+    alertSelect.value = String(state.selectedAlertId);
+  }
+
   renderSelectedAlertDetail();
 }
 
 async function renderSelectedAlertDetail() {
   const container = document.getElementById('selectedAlertDetail');
   if (!state.selectedAlertId) return;
+
+  if (state.selectedAlertId === 'PREVIEW') {
+    const hospitals = state.bootstrap?.hospitals || [];
+    let targetHospId = Number(document.getElementById('alertHospitalSelect').value || 1);
+    if (state.detailHospitalId !== 'ALL') {
+      targetHospId = Number(state.detailHospitalId);
+    } else if (state.detailProvince !== 'ALL') {
+      const firstInProv = hospitals.find((h) => h.province === state.detailProvince);
+      if (firstInProv) targetHospId = firstInProv.id;
+    }
+
+    const previewData = await api('/api/alerts/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        hospital_id: targetHospId,
+        blood_type: state.selectedBloodType,
+        component: document.getElementById('alertComponent').value,
+        match_mode: document.getElementById('alertMatchMode').value,
+        radius_km: Number(document.getElementById('alertRadius').value || 5),
+        custom_lat: state.customOrigin.enabled && state.detailHospitalId === 'ALL' ? state.customOrigin.lat : null,
+        custom_lng: state.customOrigin.enabled && state.detailHospitalId === 'ALL' ? state.customOrigin.lng : null
+      })
+    });
+
+    const { hospital, funnel, matched } = previewData;
+    const radiusKm = Number(document.getElementById('alertRadius').value || 5);
+
+    container.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+        <div>
+          <span class="badge badge-blue">DỰ KIẾN LỌC TRỰC TIẾP</span>
+          <strong style="margin-left: 6px;">${esc(hospital.name)}</strong>
+          <div class="brand-sub">${esc(hospital.province || '')} • ${esc(hospital.address)} • Nhóm ${esc(state.selectedBloodType)} • Bán kính ${radiusKm} km</div>
+        </div>
+      </div>
+
+      <div class="funnel-grid">
+        <div class="funnel-step"><strong>${funnel.total_checked}</strong><span>Tổng hồ sơ DB</span></div>
+        <div class="funnel-step"><strong>${funnel.blood_matched_count}</strong><span>Khớp nhóm máu</span></div>
+        <div class="funnel-step"><strong>${funnel.eligible_count}</strong><span>Đủ ≥ 84 ngày</span></div>
+        <div class="funnel-step highlight"><strong>${funnel.radius_matched_count}</strong><span>Trong ${radiusKm} km</span></div>
+      </div>
+
+      <div class="table-wrap" style="margin-top: 10px;">
+        <table>
+          <thead>
+            <tr><th>Ứng viên phù hợp</th><th>Nhóm</th><th>Khoảng cách</th><th>Khu vực</th><th>Trạng thái</th></tr>
+          </thead>
+          <tbody>
+            ${matched.length === 0 ? '<tr><td colspan="5" class="brand-sub">Chưa có người hiến khớp điều kiện trong bán kính này.</td></tr>' : matched.map((m) => `
+              <tr>
+                <td><strong>${esc(m.full_name)}</strong><br/><span class="brand-sub">${esc(m.phone)}</span></td>
+                <td><span class="badge badge-red">${esc(m.blood_type)}</span></td>
+                <td><strong>${m.distance_km} km</strong></td>
+                <td>${esc(m.district)}</td>
+                <td><span class="badge badge-green">Sẵn sàng nhận tin</span></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
   const { alert, dispatches } = await api(`/api/alerts/${state.selectedAlertId}`);
 
   container.innerHTML = `
@@ -773,6 +878,7 @@ async function renderSelectedAlertDetail() {
       <div>
         <span class="badge ${alert.status === 'ACTIVE' ? 'badge-red' : alert.status === 'FULFILLED' ? 'badge-green' : 'badge-gray'}">${alert.status}</span>
         <strong style="margin-left: 6px;">${esc(alert.hospital_name)}</strong>
+        <span class="badge badge-gray" style="margin-left: 4px;">${esc(alert.hospital_province || '')}</span>
         <div class="brand-sub">Cần ${alert.units_needed} đơn vị ${esc(alert.blood_type)} • Bán kính ${alert.radius_km} km</div>
       </div>
       <div style="display: flex; gap: 6px;">
@@ -1161,6 +1267,8 @@ async function init() {
   });
   document.getElementById('alertProvinceSelect').addEventListener('change', (e) => {
     state.selectedProvince = e.target.value;
+    state.detailProvince = e.target.value;
+    state.detailHospitalId = 'ALL';
     renderHospitalSelect();
     if (document.getElementById('useCustomOrigin').checked) {
       document.getElementById('useCustomOrigin').checked = false;
@@ -1168,6 +1276,7 @@ async function init() {
       document.getElementById('customOriginLabel').style.display = 'none';
     }
     refreshPreview();
+    renderAlertSelect();
   });
   document.getElementById('btnToggleAddHospital').addEventListener('click', () => {
     const box = document.getElementById('addHospitalBox');
@@ -1205,6 +1314,10 @@ async function init() {
     } catch (err) {
       showToast(err.message);
     }
+  });
+  document.getElementById('alertHospitalSelect').addEventListener('change', (e) => {
+    state.detailHospitalId = e.target.value || 'ALL';
+    renderAlertSelect();
   });
   ['alertHospitalSelect', 'alertComponent', 'alertMatchMode', 'alertRadius'].forEach((id) => {
     document.getElementById(id).addEventListener('input', refreshPreview);
@@ -1277,8 +1390,34 @@ async function init() {
     }
   });
 
+  document.getElementById('detailProvinceFilter').addEventListener('change', (e) => {
+    state.detailProvince = e.target.value;
+    state.detailHospitalId = 'ALL';
+    if (state.detailProvince !== 'ALL') {
+      state.selectedProvince = state.detailProvince;
+      renderHospitalSelect();
+      refreshPreview();
+    }
+    renderAlertSelect();
+  });
+
+  document.getElementById('detailHospitalFilter').addEventListener('change', (e) => {
+    state.detailHospitalId = e.target.value;
+    if (state.detailHospitalId !== 'ALL') {
+      const hosp = state.bootstrap?.hospitals?.find((h) => String(h.id) === String(state.detailHospitalId));
+      if (hosp) {
+        state.selectedProvince = hosp.province;
+        renderHospitalSelect();
+        document.getElementById('alertHospitalSelect').value = String(hosp.id);
+        refreshPreview();
+      }
+    }
+    renderAlertSelect();
+  });
+
   document.getElementById('alertDetailSelect').addEventListener('change', (e) => {
-    state.selectedAlertId = Number(e.target.value);
+    const val = e.target.value;
+    state.selectedAlertId = val === 'PREVIEW' ? 'PREVIEW' : Number(val);
     renderSelectedAlertDetail();
   });
 
