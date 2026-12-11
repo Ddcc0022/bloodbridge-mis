@@ -39,10 +39,13 @@ const state = {
   swRegistration: null,
   sse: null,
   gpsTimerId: null,
+  alertPollTimerId: null,
   gpsSyncing: false,
   lastGpsSyncAt: null,
   lastGeocodedCoords: null,
   gpsLastError: null,
+  nativePushEnabled: localStorage.getItem('bb_native_push') === '1',
+  notifiedAlertIds: new Set(JSON.parse(localStorage.getItem('bb_notified_alerts') || '[]')),
   map: null,
   mapLayers: { tile: null, circle: null, hospitalMarker: null, donorLayer: null },
   tileErrors: 0,
@@ -1895,6 +1898,11 @@ registerView('donor_home', async () => {
       </div>
     </div>
 
+    ${!elig.eligible ? `
+      <div class="login-hint" style="margin-bottom:12px;border-left:4px solid var(--accent);">
+        <b>Lưu ý chu kỳ 84 ngày:</b> Tài khoản đang ở ngày <b>${elig.daysSinceLast ?? 0}/84</b> nên hệ thống tạm không gửi ca khẩn cấp. Nếu muốn thử nhận thông báo ngay, hãy vào mục <b>👤 Hồ sơ</b> đổi Ngày hiến gần nhất sang hơn 3 tháng trước (hoặc để trống).
+      </div>` : ''}
+
     ${matchedActive > 0 ? `<button id="btnQuickViewAlerts" class="btn btn-red btn-lg btn-block">🚨 Bạn có ${matchedActive} Tín hiệu Khẩn cấp đang chờ → Xem ngay</button>` : ''}
     ${renderDonorBottomNav('home', matchedActive)}
   `;
@@ -2179,19 +2187,101 @@ function updateDonorGpsWidgets() {
   dispEl.innerHTML = `Tọa độ: <b>${d.lat != null ? `${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}` : 'Đang lấy tọa độ...'}</b>${state.lastGpsSyncAt ? ` • Đồng bộ lúc ${state.lastGpsSyncAt}` : ''}`;
 }
 
+function getNativeNotifier() {
+  return window.Capacitor?.Plugins?.LocalNotifications || null;
+}
+
+function markAlertNotified(alertId) {
+  state.notifiedAlertIds.add(alertId);
+  const arr = [...state.notifiedAlertIds].slice(-50);
+  localStorage.setItem('bb_notified_alerts', JSON.stringify(arr));
+}
+
+async function fireNativeNotification({ id, title, body, alertId = null }) {
+  const ln = getNativeNotifier();
+  if (!ln) return false;
+  try {
+    await ln.schedule({
+      notifications: [
+        {
+          id: Number(id) || Math.floor((Date.now() % 900000) + 1000),
+          title,
+          body,
+          schedule: { at: new Date(Date.now() + 150) },
+          extra: { alertId }
+        }
+      ]
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function checkDonorAlertsBackground() {
+  if (state.role !== 'donor' || !state.donor) return;
+  try {
+    const data = await api(`/api/donors/${state.donor.id}/inbox`);
+    const pendingMatches = (data.inbox || []).filter(
+      (item) => item.dispatch && item.alert.status === 'ACTIVE' && item.dispatch.response_status === 'PENDING'
+    );
+
+    let newAlertTriggered = false;
+    for (const item of pendingMatches) {
+      if (!state.notifiedAlertIds.has(item.alert.id)) {
+        markAlertNotified(item.alert.id);
+        newAlertTriggered = true;
+        await fireNativeNotification({
+          id: item.alert.id,
+          title: `🚨 KHẨN CẤP ${item.alert.blood_type} (${item.distance_km ?? '?'} km)`,
+          body: `${item.alert.hospital_name} đang cần gấp ${item.alert.units_needed} đơn vị ${item.alert.blood_type}. Bấm để phản hồi!`,
+          alertId: item.alert.id
+        });
+        showToast(`🚨 KHẨN CẤP ${item.alert.blood_type}: ${item.alert.hospital_name}`, 'err');
+      }
+    }
+    if (newAlertTriggered) {
+      playAlertBeep();
+      navigator.vibrate?.([250, 100, 250]);
+    }
+  } catch {
+    // ignore transient poll errors
+  }
+}
+
 function startDonorAutoGps() {
   stopDonorAutoGps();
   if (state.role !== 'donor') return;
   syncDonorGps(false);
+  checkDonorAlertsBackground();
+
+  const ln = getNativeNotifier();
+  if (ln) {
+    ln.requestPermissions().then((perm) => {
+      if (perm?.display === 'granted') {
+        state.nativePushEnabled = true;
+        localStorage.setItem('bb_native_push', '1');
+      }
+    }).catch(() => {});
+  }
+
   state.gpsTimerId = setInterval(() => {
     syncDonorGps(false);
   }, 30000);
+
+  state.alertPollTimerId = setInterval(() => {
+    checkDonorAlertsBackground();
+  }, 10000);
 }
 
 function stopDonorAutoGps() {
   if (state.gpsTimerId) {
     clearInterval(state.gpsTimerId);
     state.gpsTimerId = null;
+  }
+  if (state.alertPollTimerId) {
+    clearInterval(state.alertPollTimerId);
+    state.alertPollTimerId = null;
   }
 }
 
@@ -2200,8 +2290,27 @@ async function handleUpdateDonorGps() {
 }
 
 async function handleEnablePush() {
+  const ln = getNativeNotifier();
+  if (ln) {
+    try {
+      const perm = await ln.requestPermissions();
+      if (perm?.display === 'granted') {
+        state.nativePushEnabled = true;
+        localStorage.setItem('bb_native_push', '1');
+        showToast('✅ Đã bật Thông báo Android thành công!', 'ok');
+      } else {
+        showToast('Bạn chưa cấp quyền Thông báo cho ứng dụng trong Cài đặt Android.', 'err');
+      }
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+    return;
+  }
+
   if (!window.isSecureContext) return showToast('Cần mở qua HTTPS (Render hoặc APK) để bật Push Notification.', 'err');
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return showToast('Trình duyệt không hỗ trợ Web Push.', 'err');
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return showToast('Trình duyệt hiện tại không hỗ trợ Web Push (hãy cài file APK hoặc mở bằng Chrome).', 'err');
+  }
   try {
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') return showToast('Bạn chưa cấp quyền Thông báo.', 'err');
@@ -2223,7 +2332,18 @@ async function handleEnablePush() {
 async function handleTestPush() {
   try {
     const res = await api('/api/push/test', { method: 'POST', body: JSON.stringify({ donor_id: state.donor.id }) });
-    showToast(res.pushResult.sent > 0 ? 'Đã gửi Push Notification thật tới thiết bị!' : 'Đã gửi tin thử trong ứng dụng.', 'ok');
+    const firedNative = await fireNativeNotification({
+      id: Date.now() % 900000,
+      title: res.payload.title,
+      body: res.payload.body
+    });
+    if (firedNative) {
+      playAlertBeep();
+      navigator.vibrate?.([200, 100, 200]);
+      showToast('Đã gửi thông báo thử lên thanh trạng thái Android!', 'ok');
+    } else {
+      showToast(res.pushResult.sent > 0 ? 'Đã gửi Push Notification thật tới thiết bị!' : 'Đã gửi tin thử trong ứng dụng.', 'ok');
+    }
   } catch (err) {
     showToast(err.message, 'err');
   }
@@ -2282,8 +2402,15 @@ function setupSSE() {
   es.addEventListener('emergency_alert', async (ev) => {
     const payload = JSON.parse(ev.data);
     if (state.role === 'donor' && state.donor && payload.matchedDonorIds?.includes(state.donor.id)) {
+      markAlertNotified(payload.alert.id);
       playAlertBeep();
       navigator.vibrate?.([250, 100, 250]);
+      await fireNativeNotification({
+        id: payload.alert.id,
+        title: `🚨 KHẨN CẤP ${payload.alert.blood_type}`,
+        body: `${payload.alert.hospital_name} đang cần gấp ${payload.alert.units_needed} đơn vị ${payload.alert.blood_type}!`,
+        alertId: payload.alert.id
+      });
       showToast(`🚨 KHẨN CẤP ${payload.alert.blood_type}: ${payload.alert.hospital_name}`, 'err');
       navigate('donor_alerts');
     } else if (state.role === 'admin') {

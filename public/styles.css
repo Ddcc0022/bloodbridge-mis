@@ -100,7 +100,7 @@ input, textarea, select, pre, td { user-select: text; }
 .app-shell { display: flex; flex-direction: column; height: 100vh; }
 .top-header {
   background: var(--primary); color: #fff; border-bottom: 4px solid var(--accent);
-  padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; flex-wrap: wrap;
+  padding: calc(10px + env(safe-area-inset-top)) 20px 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; flex-wrap: wrap;
 }
 .brand-left { display: flex; align-items: center; gap: 12px; flex: 1 1 260px; min-width: 0; }
 .brand-left > div { min-width: 0; flex: 1; }
@@ -282,7 +282,7 @@ table.data-table tbody tr.selected { background: #dcebfa; font-weight: 600; }
   .menu-grid, .menu-grid-2, .form-grid, .form-grid-3 { grid-template-columns: 1fr; }
   .col-span-2, .col-span-3 { grid-column: span 1; }
   .hero-banner { flex-direction: column; align-items: flex-start; padding: 16px; }
-  .top-header { padding: 8px 12px; }
+  .top-header { padding: calc(8px + env(safe-area-inset-top)) 12px 8px; }
   .brand-sub { display: none; }
   .main-scroll { padding: 12px 12px 76px; }
   #radarMap { height: 290px; }
