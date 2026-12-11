@@ -2425,6 +2425,8 @@ async function fireNativeNotification({ id, title, body, alertId = null }) {
           body,
           channelId: 'bloodbridge_alert_v2',
           sound: 'emergency_alert.wav',
+          smallIcon: 'ic_stat_bloodbridge',
+          iconColor: '#C81E24',
           schedule: { at: new Date(Date.now() + 150) },
           extra: { alertId }
         }

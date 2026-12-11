@@ -245,6 +245,8 @@ function createApp(options = {}) {
             android: {
               priority: 'high',
               notification: {
+                icon: 'ic_stat_bloodbridge',
+                color: '#C81E24',
                 sound: 'emergency_alert',
                 channelId: 'bloodbridge_alert_v2',
                 defaultVibrateTimings: true
