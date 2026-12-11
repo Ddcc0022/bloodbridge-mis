@@ -73,7 +73,7 @@ function importSnapshot(db, snapshot) {
 }
 
 function createCloudSync(db, options = {}) {
-  const databaseUrl = process.env.DATABASE_URL || '';
+  const databaseUrl = process.env.NEON_DATABASE_URL || process.env.DATABASE_URL || '';
   const onRestored = typeof options.onRestored === 'function' ? options.onRestored : null;
 
   let pool = null;
