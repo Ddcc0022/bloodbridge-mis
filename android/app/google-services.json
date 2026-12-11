@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "176693253473",
+    "project_id": "bloodbridge-mis",
+    "storage_bucket": "bloodbridge-mis.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:176693253473:android:7448d0eb85db85cae2e120",
+        "android_client_info": {
+          "package_name": "com.bloodbridge.mis"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAY6oCz5Z5QA2DX0mehEUVI5cB6oi5sJAk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
