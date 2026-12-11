@@ -179,4 +179,35 @@ test('End-to-end role-based flow: donor register/login, admin QTV login, dispatc
   assert.equal(badGeo.status, 400);
   const okGeo = await fetch(`${baseUrl}/api/geocode/reverse?lat=10.7568&lng=106.6634`).then((r) => r.json());
   assert.ok(okGeo.district && okGeo.address_note);
+
+  // 9. Database Snapshot Backup & Restore preserves donor account & tokens across container rebuild
+  const backupRes = await fetch(`${baseUrl}/api/admin/backup`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  }).then((r) => r.json());
+  assert.ok(backupRes.tables && backupRes.tables.donors.some((d) => d.phone === '0999888777'));
+
+  const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'bloodbridge-restore-'));
+  const dbPath2 = path.join(tmpDir2, 'restored.db');
+  const app2Wrap = createApp({ dbPath: dbPath2, port: 0 });
+  const srv2 = await new Promise((resolve) => {
+    const s = app2Wrap.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const base2 = `http://127.0.0.1:${srv2.address().port}`;
+    const restoreRes = await fetch(`${base2}/api/admin/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify(backupRes)
+    });
+    assert.equal(restoreRes.status, 200);
+    // Old donor token still authenticates on the freshly restored container because auth_secret was preserved!
+    const meOnNewContainer = await fetch(`${base2}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${donorToken}` }
+    });
+    assert.equal(meOnNewContainer.status, 200);
+  } finally {
+    srv2.close();
+    app2Wrap.db.close();
+    fs.rmSync(tmpDir2, { recursive: true, force: true });
+  }
 });

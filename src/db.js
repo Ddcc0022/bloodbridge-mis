@@ -347,4 +347,4 @@ function seedDatabaseIfEmpty(db) {
   }
 }
 
-module.exports = { initDb, getVapidKeys, getAuthSecret, daysAgoISO };
+module.exports = { initDb, getVapidKeys, getAuthSecret, seedDatabaseIfEmpty, daysAgoISO };

@@ -1731,6 +1731,11 @@ registerView('analytics', async () => {
     actionsHtml: `
       <button id="btnCsvDonors" class="btn btn-outline btn-sm">⬇️ CSV Người hiến</button>
       <button id="btnCsvAlerts" class="btn btn-outline btn-sm">⬇️ CSV Cảnh báo</button>
+      <button id="btnBackupJson" class="btn btn-blue btn-sm">💾 Sao lưu JSON</button>
+      <label class="btn btn-green btn-sm" style="cursor:pointer;">
+        ♻️ Khôi phục JSON
+        <input id="inpRestoreJson" type="file" accept=".json" style="display:none;" />
+      </label>
       <button id="btnPrintReport" class="btn btn-accent btn-sm">🖨️ In Báo cáo A4</button>
     `
   }, content);
@@ -1740,6 +1745,23 @@ registerView('analytics', async () => {
   });
   document.getElementById('btnCsvAlerts').addEventListener('click', () => {
     window.open(`/api/export/alerts.csv?token=${encodeURIComponent(state.token)}`, '_blank');
+  });
+  document.getElementById('btnBackupJson').addEventListener('click', () => {
+    window.open(`/api/admin/backup?token=${encodeURIComponent(state.token)}`, '_blank');
+  });
+  document.getElementById('inpRestoreJson').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const snapshot = JSON.parse(text);
+      await api('/api/admin/restore', { method: 'POST', body: JSON.stringify(snapshot) });
+      await refreshAdminBootstrap();
+      showToast('Đã khôi phục toàn bộ dữ liệu từ file sao lưu JSON!', 'ok');
+      navigate('analytics');
+    } catch (err) {
+      showToast(`Lỗi khôi phục: ${err.message}`, 'err');
+    }
   });
   document.getElementById('btnPrintReport').addEventListener('click', printMisReport);
 });

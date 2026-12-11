@@ -5,7 +5,8 @@ const express = require('express');
 const webpush = require('web-push');
 const QRCode = require('qrcode');
 
-const { initDb, getVapidKeys, getAuthSecret, daysAgoISO } = require('./src/db');
+const { initDb, getVapidKeys, getAuthSecret, seedDatabaseIfEmpty, daysAgoISO } = require('./src/db');
+const { createCloudSync, exportSnapshot, importSnapshot } = require('./src/cloudSync');
 const { hashPassword, verifyPassword, signToken, verifyToken } = require('./src/auth');
 const { ensureIcons } = require('./src/icons');
 const {
@@ -45,17 +46,25 @@ function createApp(options = {}) {
   ensureIcons(path.join(publicDir, 'icons'));
 
   const db = initDb(options.dbPath);
-  const vapidKeys = getVapidKeys(db);
-  const authSecret = getAuthSecret(db);
+  let vapidKeys = getVapidKeys(db);
+  let authSecret = getAuthSecret(db);
 
-  webpush.setVapidDetails(
-    'mailto:admin@bloodbridge-mis.local',
-    vapidKeys.publicKey,
-    vapidKeys.privateKey
-  );
+  function refreshRuntimeSecrets() {
+    seedDatabaseIfEmpty(db);
+    vapidKeys = getVapidKeys(db);
+    authSecret = getAuthSecret(db);
+    webpush.setVapidDetails(
+      'mailto:admin@bloodbridge-mis.local',
+      vapidKeys.publicKey,
+      vapidKeys.privateKey
+    );
+  }
+
+  refreshRuntimeSecrets();
+  const cloudSync = createCloudSync(db, { onRestored: refreshRuntimeSecrets });
 
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   // SSE connected clients
   const sseClients = new Set();
@@ -88,6 +97,7 @@ function createApp(options = {}) {
   process.on('exit', stopTunnel);
 
   function broadcastSse(eventName, payload) {
+    cloudSync.scheduleBackup();
     const data = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const res of sseClients) {
       try {
@@ -243,6 +253,8 @@ function createApp(options = {}) {
       ok: true,
       vapidPublicKey: vapidKeys.publicKey,
       cooldownDays: COOLDOWN_DAYS,
+      cloudPersistent: cloudSync.isEnabled(),
+      cloudLastSavedAt: cloudSync.getLastSavedAt(),
       port,
       lanUrls,
       origin,
@@ -549,6 +561,7 @@ function createApp(options = {}) {
         String(hotline || 'Đang cập nhật').trim()
       );
       const created = db.prepare('SELECT * FROM hospitals WHERE id = ?').get(Number(result.lastInsertRowid));
+      cloudSync.scheduleBackup();
       res.status(201).json({ hospital: created });
     } catch (err) {
       if (String(err.message).includes('UNIQUE')) {
@@ -1179,20 +1192,51 @@ function createApp(options = {}) {
     res.send(csv);
   });
 
-  return { app, db, port, getLanUrls };
+  // Admin JSON Backup & Restore (Portable database snapshot)
+  app.get('/api/admin/backup', requireAdmin, (req, res) => {
+    const snapshot = exportSnapshot(db);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="bloodbridge_backup.json"');
+    res.send(JSON.stringify(snapshot, null, 2));
+  });
+
+  app.post('/api/admin/restore', requireAdmin, (req, res) => {
+    try {
+      importSnapshot(db, req.body);
+      refreshRuntimeSecrets();
+      cloudSync.scheduleBackup();
+      res.json({ ok: true, message: 'Đã khôi phục toàn bộ cơ sở dữ liệu thành công!' });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  return { app, db, port, cloudSync, getLanUrls };
 }
 
 if (require.main === module) {
-  const { app, port, getLanUrls } = createApp();
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`\n==================================================`);
-    console.log(`  BloodBridge MIS Server is running!`);
-    console.log(`  Local (Desktop / PWA): http://localhost:${port}`);
-    for (const url of getLanUrls(port)) {
-      console.log(`  LAN Network:           ${url}`);
-    }
-    console.log(`==================================================\n`);
-  });
+  (async () => {
+    const { app, port, cloudSync, getLanUrls } = createApp();
+    await cloudSync.restoreFromCloud();
+
+    const server = app.listen(port, '0.0.0.0', () => {
+      console.log(`\n==================================================`);
+      console.log(`  BloodBridge MIS Server is running!`);
+      console.log(`  Local (Desktop / PWA): http://localhost:${port}`);
+      console.log(`  Cloud DB Persistence:  ${cloudSync.isEnabled() ? 'ENABLED (PostgreSQL)' : 'LOCAL SQLITE ONLY'}`);
+      for (const url of getLanUrls(port)) {
+        console.log(`  LAN Network:           ${url}`);
+      }
+      console.log(`==================================================\n`);
+    });
+
+    const shutdown = async () => {
+      await cloudSync.close();
+      server.close(() => process.exit(0));
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
+  })();
 }
 
 module.exports = { createApp };
