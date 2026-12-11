@@ -111,20 +111,43 @@ function playAlertBeep() {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.setValueAtTime(660, ctx.currentTime + 0.14);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.36);
+    const notes = [
+      { start: 0.0, dur: 0.14, freq: 880 },
+      { start: 0.14, dur: 0.14, freq: 1174.66 },
+      { start: 0.28, dur: 0.26, freq: 1567.98 }
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, ctx.currentTime + n.start);
+      gain.gain.setValueAtTime(0.14, ctx.currentTime + n.start);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + n.start);
+      osc.stop(ctx.currentTime + n.start + n.dur + 0.02);
+    }
   } catch {
     // ignore
   }
+}
+
+function formatDispatchResponseBadge(dp) {
+  const status = dp?.response_status || 'PENDING';
+  let badge = '<span class="badge badge-gray">⏳ Chờ phản hồi</span>';
+  if (status === 'ACCEPTED') {
+    badge = `<span class="badge badge-green">✅ Sẵn sàng (~${dp.eta_minutes || 15}p)</span>`;
+  } else if (status === 'ARRIVED') {
+    badge = '<span class="badge badge-blue">🏥 Đã tới bệnh viện</span>';
+  } else if (status === 'DECLINED') {
+    badge = '<span class="badge badge-orange">⏸️ Chưa thể lúc này</span>';
+  } else if (status === 'COMPLETED') {
+    badge = '<span class="badge badge-green">🩸 Đã hiến xong</span>';
+  }
+  const timeTxt = dp?.responded_at ? `<div class="subpage-sub" style="margin-top:2px;">Lúc ${esc(dp.responded_at.slice(11, 16))}</div>` : '';
+  const noteTxt = dp?.donor_note ? `<div class="subpage-sub" style="color:var(--primary);margin-top:2px;">💬 ${esc(dp.donor_note)}</div>` : '';
+  return `${badge}${timeTxt}${noteTxt}`;
 }
 
 function urlBase64ToUint8Array(base64String) {
@@ -184,6 +207,7 @@ function setSession(token, role, userObj) {
 
 function doLogout(notify = true) {
   stopDonorAutoGps();
+  stopAdminRealtimeSync();
   state.token = null;
   state.role = null;
   state.donor = null;
@@ -358,6 +382,7 @@ registerView('login', async () => {
         setSession(res.token, 'admin', res.admin);
         await refreshAdminBootstrap();
         setupSSE();
+        startAdminRealtimeSync();
         showToast('Đăng nhập Quản trị viên thành công!');
         navigate('dashboard');
       } else {
@@ -584,9 +609,49 @@ registerView('dashboard', async () => {
         </div>
       </div>
     </div>
+
+    ${(() => {
+      const alertsById = new Map((state.bootstrap?.alerts || []).map((a) => [a.id, a]));
+      const recentDispatches = [...(state.bootstrap?.dispatches || [])]
+        .sort((a, b) => String(b.responded_at || b.created_at || '').localeCompare(String(a.responded_at || a.created_at || '')))
+        .slice(0, 8);
+      return `
+        <div class="card" style="margin-top:14px;">
+          <div class="card-title">
+            <span>📡 Phản hồi Người hiến &amp; Điều phối Gần đây (Live)</span>
+            <span class="subpage-sub">Tự động cập nhật khi người hiến bấm phản hồi trên điện thoại</span>
+          </div>
+          <div class="table-wrap" style="max-height:260px;">
+            <table class="data-table">
+              <thead><tr><th>Ca khẩn</th><th>Người hiến</th><th>Nhóm</th><th>Cách</th><th>Phản hồi</th><th>Chi tiết</th></tr></thead>
+              <tbody>
+                ${recentDispatches.length === 0 ? '<tr><td colspan="6" class="subpage-sub">Chưa có lượt điều phối nào.</td></tr>' : recentDispatches.map((dp) => {
+                  const al = alertsById.get(dp.alert_id);
+                  return `
+                    <tr>
+                      <td><b>#${dp.alert_id}</b><br/><span class="subpage-sub">${esc(al?.hospital_name || '')}</span></td>
+                      <td><b>${esc(dp.full_name)}</b><br/><span class="subpage-sub">${esc(dp.phone)}</span></td>
+                      <td><span class="badge badge-red">${esc(dp.blood_type)}</span></td>
+                      <td><b>${dp.distance_km} km</b></td>
+                      <td>${formatDispatchResponseBadge(dp)}</td>
+                      <td><button class="btn btn-sm btn-outline btn-jump-alert" data-alert-id="${dp.alert_id}">Xem ca #${dp.alert_id}</button></td>
+                    </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    })()}
   `;
 
   renderShell({ title: 'Bảng điều khiển Quản trị viên', showBack: false }, content);
+
+  document.querySelectorAll('.btn-jump-alert').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedAlertId = Number(btn.dataset.alertId);
+      navigate('dispatch');
+    });
+  });
 
   document.querySelectorAll('[data-go]').forEach((el) => {
     el.addEventListener('click', () => navigate(el.dataset.go));
@@ -1210,6 +1275,20 @@ async function renderSelectedAlertDetail() {
       <div class="funnel-step highlight"><strong>${alert.radius_matched_count}</strong><span>Trong ${alert.radius_km} km</span></div>
     </div>
 
+    ${(() => {
+      const cntAcc = dispatches.filter((d) => d.response_status === 'ACCEPTED' || d.response_status === 'ARRIVED').length;
+      const cntDec = dispatches.filter((d) => d.response_status === 'DECLINED').length;
+      const cntPen = dispatches.filter((d) => d.response_status === 'PENDING').length;
+      const cntDone = dispatches.filter((d) => d.response_status === 'COMPLETED').length;
+      return `
+        <div class="subpage-sub" style="margin:6px 0 8px;display:flex;gap:8px;flex-wrap:wrap;">
+          <span class="badge badge-green">✅ Sẵn sàng/Đã tới: ${cntAcc}</span>
+          <span class="badge badge-gray">⏳ Chờ phản hồi: ${cntPen}</span>
+          <span class="badge badge-orange">⏸️ Chưa thể hiến: ${cntDec}</span>
+          <span class="badge badge-blue">🩸 Đã hiến: ${cntDone}</span>
+        </div>`;
+    })()}
+
     <div class="table-wrap" style="max-height:260px;">
       <table class="data-table">
         <thead><tr><th>Người hiến</th><th>Nhóm</th><th>Cách</th><th>Kênh</th><th>Phản hồi</th><th>Thao tác QTV</th></tr></thead>
@@ -1219,8 +1298,8 @@ async function renderSelectedAlertDetail() {
               <td><b>${esc(dp.full_name)}</b><br/><span class="subpage-sub">${esc(dp.phone)}</span></td>
               <td><span class="badge badge-red">${esc(dp.blood_type)}</span></td>
               <td><b>${dp.distance_km} km</b></td>
-              <td>${dp.dispatch_status === 'SENT' ? '<span class="badge badge-green">Web Push</span>' : '<span class="badge badge-blue">In-App</span>'}</td>
-              <td>${esc(dp.response_status)}</td>
+              <td>${dp.dispatch_status === 'SENT' ? '<span class="badge badge-green">Push/FCM</span>' : '<span class="badge badge-blue">In-App</span>'}</td>
+              <td>${formatDispatchResponseBadge(dp)}</td>
               <td>${dp.response_status !== 'COMPLETED' ? `<button class="btn btn-sm btn-green btn-complete-donation" data-id="${dp.id}">✓ Đã hiến</button>` : '<span class="badge badge-gray">Khóa 84d</span>'}</td>
             </tr>
           `).join('')}
@@ -1957,36 +2036,63 @@ registerView('donor_alerts', async () => {
         const isMatched = Boolean(dispatch);
         const isActive = alert.status === 'ACTIVE';
         const gmap = `https://www.google.com/maps/dir/?api=1&destination=${alert.hospital_lat},${alert.hospital_lng}`;
+        const st = dispatch?.response_status || 'PENDING';
         return `
           <div class="alert-card ${isActive ? '' : 'fulfilled'}">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
               <span class="badge ${isActive ? 'badge-red' : 'badge-green'}">${isActive ? alert.urgency : 'ĐÃ ĐỦ MÁU'}</span>
               <span class="badge badge-blue">📍 Cách ${distance_km ?? '?'} km</span>
             </div>
             <div style="font-size:15px;font-weight:800;color:var(--primary);">Cần nhóm ${esc(alert.blood_type)} • ${esc(alert.hospital_name)}</div>
             <div class="subpage-sub" style="margin-bottom:8px;">${esc(alert.hospital_address)}</div>
-            ${isMatched && isActive && dispatch.response_status === 'PENDING' ? `
-              <button class="btn btn-green btn-block btn-accept-dp" data-id="${dispatch.id}" style="margin-bottom:6px;">✅ Tôi sẵn sàng hiến (tới trong 15p)</button>
-              <div class="form-grid">
-                <button class="btn btn-outline btn-decline-dp" data-id="${dispatch.id}">Không thể lúc này</button>
-                <a href="${gmap}" target="_blank" rel="noopener" class="btn btn-blue">🗺️ Chỉ đường</a>
-              </div>` : `<a href="${gmap}" target="_blank" rel="noopener" class="btn btn-outline btn-block">🗺️ Mở Google Maps</a>`}
+            ${isMatched ? `<div style="margin-bottom:8px;">${formatDispatchResponseBadge(dispatch)}</div>` : ''}
+            ${isMatched && isActive && st !== 'COMPLETED' ? `
+              <input class="dp-note-input" id="dpNote_${dispatch.id}" type="text" value="${esc(dispatch.donor_note || '')}" placeholder="Lời nhắn tới bệnh viện (VD: Đang tới, cần hỗ trợ...)" style="width:100%;margin-bottom:8px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;" />
+              ${st === 'PENDING' ? `
+                <div class="form-grid" style="margin-bottom:6px;">
+                  <button class="btn btn-green btn-respond-dp" data-id="${dispatch.id}" data-status="ACCEPTED" data-eta="15">✅ Sẵn sàng (15p)</button>
+                  <button class="btn btn-blue btn-respond-dp" data-id="${dispatch.id}" data-status="ACCEPTED" data-eta="30">⏰ Tới trong 30p</button>
+                </div>
+                <div class="form-grid">
+                  <button class="btn btn-outline btn-respond-dp" data-id="${dispatch.id}" data-status="DECLINED">⏸️ Chưa thể lúc này</button>
+                  <a href="${gmap}" target="_blank" rel="noopener" class="btn btn-outline">🗺️ Chỉ đường</a>
+                </div>` : st === 'ACCEPTED' ? `
+                <div class="form-grid" style="margin-bottom:6px;">
+                  <button class="btn btn-blue btn-respond-dp" data-id="${dispatch.id}" data-status="ARRIVED" data-eta="0">🏥 Đã tới bệnh viện</button>
+                  <button class="btn btn-outline btn-respond-dp" data-id="${dispatch.id}" data-status="DECLINED">⏸️ Báo tạm hoãn</button>
+                </div>
+                <a href="${gmap}" target="_blank" rel="noopener" class="btn btn-outline btn-block">🗺️ Mở Google Maps</a>` : st === 'ARRIVED' ? `
+                <div class="form-grid">
+                  <button class="btn btn-outline btn-respond-dp" data-id="${dispatch.id}" data-status="ARRIVED" data-eta="0">💬 Cập nhật lời nhắn</button>
+                  <a href="${gmap}" target="_blank" rel="noopener" class="btn btn-outline">🗺️ Chỉ đường</a>
+                </div>` : `
+                <div class="form-grid">
+                  <button class="btn btn-green btn-respond-dp" data-id="${dispatch.id}" data-status="ACCEPTED" data-eta="15">↩️ Nhận hỗ trợ lại</button>
+                  <a href="${gmap}" target="_blank" rel="noopener" class="btn btn-outline">🗺️ Chỉ đường</a>
+                </div>`}
+            ` : `<a href="${gmap}" target="_blank" rel="noopener" class="btn btn-outline btn-block">🗺️ Mở Google Maps</a>`}
           </div>`;
       }).join('');
 
   renderShell({ title: 'Tín hiệu Khẩn cấp', sub: 'Danh sách ca cần máu phù hợp với bạn', isMobileDonor: true }, `${cardsHtml}${renderDonorBottomNav('alerts', matchedActive)}`);
   bindDonorBottomNav();
 
-  document.querySelectorAll('.btn-accept-dp').forEach((btn) => {
+  document.querySelectorAll('.btn-respond-dp').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api(`/api/dispatches/${btn.dataset.id}/respond`, { method: 'POST', body: JSON.stringify({ response_status: 'ACCEPTED', eta_minutes: 15 }) });
-      showToast('Đã gửi xác nhận đến bệnh viện!', 'ok');
-      navigate('donor_alerts');
-    });
-  });
-  document.querySelectorAll('.btn-decline-dp').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api(`/api/dispatches/${btn.dataset.id}/respond`, { method: 'POST', body: JSON.stringify({ response_status: 'DECLINED' }) });
+      const id = btn.dataset.id;
+      const status = btn.dataset.status;
+      const eta = btn.dataset.eta !== undefined ? Number(btn.dataset.eta) : null;
+      const note = document.getElementById(`dpNote_${id}`)?.value || '';
+      await api(`/api/dispatches/${id}/respond`, {
+        method: 'POST',
+        body: JSON.stringify({ response_status: status, eta_minutes: eta, donor_note: note })
+      });
+      const msgMap = {
+        ACCEPTED: '✅ Đã báo cho bệnh viện biết bạn đang tới hỗ trợ!',
+        ARRIVED: '🏥 Đã gửi xác nhận bạn đã tới bệnh viện!',
+        DECLINED: '⏸️ Đã cập nhật trạng thái tạm hoãn lên hệ thống.'
+      };
+      showToast(msgMap[status] || 'Đã cập nhật phản hồi lên hệ thống!', 'ok');
       navigate('donor_alerts');
     });
   });
@@ -2235,14 +2341,17 @@ async function registerAndroidFcm(manual = false) {
 
     if (!fcmListenersBound) {
       fcmListenersBound = true;
+      await fcm.deleteChannel({ id: 'bloodbridge_emergency' }).catch(() => {});
       await fcm.createChannel({
-        id: 'bloodbridge_emergency',
-        name: 'Cảnh báo Máu Khẩn cấp',
-        description: 'Thông báo kêu gọi hỗ trợ hiến máu khẩn cấp',
+        id: 'bloodbridge_alert_v2',
+        name: 'Cảnh báo Máu Khẩn cấp (Âm thanh)',
+        description: 'Thông báo kêu gọi hỗ trợ hiến máu khẩn cấp có chuông báo',
         importance: 5,
         visibility: 1,
-        sound: 'default',
-        vibration: true
+        sound: 'emergency_alert',
+        vibration: true,
+        lights: true,
+        lightColor: '#C0392B'
       }).catch(() => {});
 
       fcm.addListener('registration', async (token) => {
@@ -2289,16 +2398,33 @@ function markAlertNotified(alertId) {
   localStorage.setItem('bb_notified_alerts', JSON.stringify(arr));
 }
 
+let localChannelReady = false;
 async function fireNativeNotification({ id, title, body, alertId = null }) {
   const ln = getNativeNotifier();
   if (!ln) return false;
   try {
+    if (!localChannelReady && typeof ln.createChannel === 'function') {
+      localChannelReady = true;
+      await ln.createChannel({
+        id: 'bloodbridge_alert_v2',
+        name: 'Cảnh báo Máu Khẩn cấp (Âm thanh)',
+        description: 'Thông báo kêu gọi hỗ trợ hiến máu khẩn cấp có chuông báo',
+        importance: 5,
+        visibility: 1,
+        sound: 'emergency_alert.wav',
+        vibration: true,
+        lights: true,
+        lightColor: '#C0392B'
+      }).catch(() => {});
+    }
     await ln.schedule({
       notifications: [
         {
           id: Number(id) || Math.floor((Date.now() % 900000) + 1000),
           title,
           body,
+          channelId: 'bloodbridge_alert_v2',
+          sound: 'emergency_alert.wav',
           schedule: { at: new Date(Date.now() + 150) },
           extra: { alertId }
         }
@@ -2503,13 +2629,53 @@ async function openInstallModal() {
   });
 }
 
+let adminSyncTimer = null;
+function stopAdminRealtimeSync() {
+  if (adminSyncTimer) {
+    clearInterval(adminSyncTimer);
+    adminSyncTimer = null;
+  }
+}
+
+async function syncAdminCurrentView() {
+  if (state.role !== 'admin') return;
+  await refreshAdminBootstrap();
+  if (state.view === 'dispatch') {
+    renderAlertSelect();
+    await renderDispatchPreview();
+  } else if (state.view === 'dashboard') {
+    await navigate('dashboard');
+  } else if (state.view === 'donors') {
+    await navigate('donors');
+  } else if (state.view === 'analytics') {
+    await navigate('analytics');
+  }
+}
+
+function startAdminRealtimeSync() {
+  stopAdminRealtimeSync();
+  if (state.role !== 'admin') return;
+  adminSyncTimer = setInterval(() => {
+    const modalOpen = Boolean(document.getElementById('modalRoot')?.innerHTML.trim());
+    if (document.visibilityState === 'visible' && !modalOpen && (state.view === 'dashboard' || state.view === 'dispatch')) {
+      syncAdminCurrentView().catch(() => {});
+    }
+  }, 12000);
+}
+
 function setupSSE() {
   if (state.sse) return;
   const es = new EventSource('/api/events');
   state.sse = es;
+  let hasOpenedOnce = false;
   es.onopen = () => {
     const el = document.getElementById('liveStatus');
     if (el) { el.classList.remove('offline'); el.textContent = 'Live'; }
+    if (hasOpenedOnce) {
+      if (state.role === 'admin') syncAdminCurrentView().catch(() => {});
+      else if (state.role === 'donor') checkDonorAlertsBackground().catch(() => {});
+    }
+    hasOpenedOnce = true;
   };
   es.onerror = () => {
     const el = document.getElementById('liveStatus');
@@ -2531,9 +2697,49 @@ function setupSSE() {
       navigate('donor_alerts');
     } else if (state.role === 'admin') {
       state.selectedAlertId = payload.alert.id;
-      await refreshAdminBootstrap();
-      if (state.view === 'dispatch') renderAlertSelect();
-      else if (state.view === 'dashboard') navigate('dashboard');
+      await syncAdminCurrentView();
+    }
+  });
+  es.addEventListener('dispatch_updated', async (ev) => {
+    const payload = JSON.parse(ev.data);
+    const dp = payload.dispatch;
+    if (!dp) return;
+    if (state.role === 'admin') {
+      playAlertBeep();
+      const labelMap = {
+        ACCEPTED: `✅ ${dp.full_name} sẵn sàng hiến cho ca #${dp.alert_id} (tới trong ~${dp.eta_minutes || 15}p)!`,
+        ARRIVED: `🏥 ${dp.full_name} đã có mặt tại bệnh viện (ca #${dp.alert_id})!`,
+        DECLINED: `⏸️ ${dp.full_name} báo chưa thể lúc này (ca #${dp.alert_id}).`,
+        COMPLETED: `🩸 ${dp.full_name} đã hoàn thành hiến máu (ca #${dp.alert_id})!`
+      };
+      showToast(labelMap[dp.response_status] || `Cập nhật phản hồi từ ${dp.full_name}`, 'ok');
+      if (state.view === 'dispatch' && dp.alert_id) {
+        state.selectedAlertId = dp.alert_id;
+      }
+      await syncAdminCurrentView();
+    } else if (state.role === 'donor' && state.donor && payload.donor?.id === state.donor.id) {
+      state.donor = payload.donor;
+      if (state.view === 'donor_alerts') navigate('donor_alerts');
+      else if (state.view === 'donor_home') navigate('donor_home');
+    }
+  });
+  es.addEventListener('alert_updated', async () => {
+    if (state.role === 'admin') {
+      await syncAdminCurrentView();
+    } else if (state.role === 'donor') {
+      if (state.view === 'donor_alerts') navigate('donor_alerts');
+      else if (state.view === 'donor_home') navigate('donor_home');
+    }
+  });
+  es.addEventListener('donor_updated', async (ev) => {
+    const payload = JSON.parse(ev.data);
+    if (state.role === 'admin') {
+      if (state.view === 'dispatch' || state.view === 'dashboard') {
+        await syncAdminCurrentView();
+      }
+    } else if (state.role === 'donor' && state.donor && payload.donor?.id === state.donor.id) {
+      state.donor = payload.donor;
+      renderGpsCardLive();
     }
   });
 }
@@ -2551,6 +2757,7 @@ async function init() {
       setupSSE();
       if (me.role === 'admin') {
         await refreshAdminBootstrap();
+        startAdminRealtimeSync();
         return navigate('dashboard');
       }
       await loadPublicHospitals();

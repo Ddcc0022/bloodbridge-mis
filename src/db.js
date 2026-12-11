@@ -112,6 +112,7 @@ function initDb(dbPath = path.join(__dirname, '..', 'data', 'bloodbridge.db')) {
       dispatch_status TEXT NOT NULL DEFAULT 'IN_APP_ONLY',
       response_status TEXT NOT NULL DEFAULT 'PENDING',
       eta_minutes INTEGER,
+      donor_note TEXT NOT NULL DEFAULT '',
       responded_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (alert_id) REFERENCES alerts(id) ON DELETE CASCADE,
@@ -141,6 +142,11 @@ function initDb(dbPath = path.join(__dirname, '..', 'data', 'bloodbridge.db')) {
   const donorCols = db.prepare('PRAGMA table_info(donors)').all().map((c) => c.name);
   if (!donorCols.includes('password_hash')) {
     db.exec('ALTER TABLE donors ADD COLUMN password_hash TEXT;');
+  }
+
+  const dispatchCols = db.prepare('PRAGMA table_info(alert_dispatches)').all().map((c) => c.name);
+  if (!dispatchCols.includes('donor_note')) {
+    db.exec("ALTER TABLE alert_dispatches ADD COLUMN donor_note TEXT NOT NULL DEFAULT '';");
   }
 
   ensureVapidKeys(db);

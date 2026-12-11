@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bloodbridge-mis-v2';
+const CACHE_NAME = 'bloodbridge-mis-v3';
 const APP_SHELL = [
   '/',
   '/index.html',

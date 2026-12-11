@@ -207,7 +207,8 @@ function createApp(options = {}) {
              h.address AS hospital_address, h.district AS hospital_district,
              h.province AS hospital_province,
              h.lat AS hospital_lat, h.lng AS hospital_lng, h.hotline AS hospital_hotline,
-             (SELECT COUNT(*) FROM alert_dispatches ad WHERE ad.alert_id = a.id AND ad.response_status = 'ACCEPTED') AS accepted_count,
+             (SELECT COUNT(*) FROM alert_dispatches ad WHERE ad.alert_id = a.id AND ad.response_status IN ('ACCEPTED', 'ARRIVED')) AS accepted_count,
+             (SELECT COUNT(*) FROM alert_dispatches ad WHERE ad.alert_id = a.id AND ad.response_status = 'DECLINED') AS declined_count,
              (SELECT COUNT(*) FROM alert_dispatches ad WHERE ad.alert_id = a.id AND ad.response_status = 'COMPLETED') AS completed_count
       FROM alerts a
       JOIN hospitals h ON h.id = a.hospital_id
@@ -244,8 +245,9 @@ function createApp(options = {}) {
             android: {
               priority: 'high',
               notification: {
-                sound: 'default',
-                channelId: 'bloodbridge_emergency'
+                sound: 'emergency_alert',
+                channelId: 'bloodbridge_alert_v2',
+                defaultVibrateTimings: true
               }
             },
             data: {
@@ -1090,8 +1092,8 @@ function createApp(options = {}) {
   app.post('/api/dispatches/:id/respond', requireDonorOrAdmin, (req, res) => {
     try {
       const id = Number(req.params.id);
-      const { response_status, eta_minutes = null } = req.body || {};
-      if (!['ACCEPTED', 'DECLINED', 'COMPLETED'].includes(response_status)) {
+      const { response_status, eta_minutes = null, donor_note = undefined } = req.body || {};
+      if (!['ACCEPTED', 'ARRIVED', 'DECLINED', 'COMPLETED'].includes(response_status)) {
         return res.status(400).json({ error: 'Trạng thái phản hồi không hợp lệ' });
       }
 
@@ -1105,13 +1107,24 @@ function createApp(options = {}) {
       if (!dp) {
         return res.status(404).json({ error: 'Không tìm thấy lệnh điều phối' });
       }
+      if (req.user.role === 'donor' && dp.donor_id !== req.user.id) {
+        return res.status(403).json({ error: 'Bạn chỉ được phản hồi tín hiệu gửi cho tài khoản của mình' });
+      }
 
       const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      const nextEta =
+        response_status === 'ARRIVED'
+          ? 0
+          : eta_minutes !== null
+            ? Number(eta_minutes)
+            : dp.eta_minutes;
+      const nextNote = donor_note !== undefined ? String(donor_note || '').trim().slice(0, 200) : (dp.donor_note || '');
+
       db.prepare(`
         UPDATE alert_dispatches
-        SET response_status = ?, eta_minutes = ?, responded_at = ?
+        SET response_status = ?, eta_minutes = ?, donor_note = ?, responded_at = ?
         WHERE id = ?
-      `).run(response_status, eta_minutes !== null ? Number(eta_minutes) : dp.eta_minutes, nowStr, id);
+      `).run(response_status, nextEta, nextNote, nowStr, id);
 
       // If marked COMPLETED, record donation & reset donor's 84-day cooldown!
       if (response_status === 'COMPLETED' && dp.response_status !== 'COMPLETED') {
@@ -1205,7 +1218,7 @@ function createApp(options = {}) {
     }
 
     const acceptedOrCompleted = dispatches.filter(
-      (dp) => dp.response_status === 'ACCEPTED' || dp.response_status === 'COMPLETED'
+      (dp) => dp.response_status === 'ACCEPTED' || dp.response_status === 'ARRIVED' || dp.response_status === 'COMPLETED'
     ).length;
 
     const avgEtaList = dispatches.filter((dp) => dp.eta_minutes !== null).map((dp) => dp.eta_minutes);
