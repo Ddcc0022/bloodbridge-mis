@@ -2,6 +2,10 @@
   "appId": "com.bloodbridge.mis",
   "appName": "BloodBridge",
   "webDir": "public",
+  "server": {
+    "url": "https://bloodbridge-mis.onrender.com",
+    "cleartext": false
+  },
   "android": {
     "allowMixedContent": true
   }

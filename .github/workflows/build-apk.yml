@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       server_url:
-        description: 'URL HTTPS của server Render (VD: https://bloodbridge-mis.onrender.com)'
+        description: 'URL HTTPS của server Render (mặc định: https://bloodbridge-mis.onrender.com)'
         required: false
-        default: ''
+        default: 'https://bloodbridge-mis.onrender.com'
 
 permissions:
   contents: write
@@ -28,22 +28,18 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Configure Capacitor Server URL (if provided)
+      - name: Configure Capacitor Server URL
         env:
           INPUT_URL: ${{ inputs.server_url }}
           VAR_URL: ${{ vars.SERVER_URL }}
         run: |
           node -e '
             const fs = require("fs");
-            const url = (process.env.INPUT_URL || process.env.VAR_URL || "").trim();
-            if (url) {
-              const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
-              cfg.server = { url, cleartext: url.startsWith("http://") };
-              fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
-              console.log("Configured Capacitor server.url =", url);
-            } else {
-              console.log("No SERVER_URL set; bundling offline/local web assets.");
-            }
+            const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+            const url = (process.env.INPUT_URL || process.env.VAR_URL || cfg.server?.url || "https://bloodbridge-mis.onrender.com").trim();
+            cfg.server = { url, cleartext: url.startsWith("http://") };
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+            console.log("Configured Capacitor server.url =", url);
           '
 
       - name: Sync Capacitor Android
