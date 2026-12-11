@@ -3,7 +3,26 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const express = require('express');
 const webpush = require('web-push');
+const firebaseAdmin = require('firebase-admin');
 const QRCode = require('qrcode');
+
+let fcmEnabled = false;
+function initFirebaseAdmin() {
+  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (!raw) return;
+  try {
+    const jsonText = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
+    const cred = JSON.parse(jsonText);
+    if (firebaseAdmin.apps.length === 0) {
+      firebaseAdmin.initializeApp({ credential: firebaseAdmin.credential.cert(cred) });
+    }
+    fcmEnabled = true;
+    console.log('[FCM] Firebase Admin initialized for background Android push notifications.');
+  } catch (err) {
+    console.warn('[FCM] Invalid FIREBASE_SERVICE_ACCOUNT_JSON:', err.message);
+  }
+}
+initFirebaseAdmin();
 
 const { initDb, getVapidKeys, getAuthSecret, seedDatabaseIfEmpty, daysAgoISO } = require('./src/db');
 const { createCloudSync, exportSnapshot, importSnapshot } = require('./src/cloudSync');
@@ -195,26 +214,66 @@ function createApp(options = {}) {
   async function sendPushToDonor(donorId, payload) {
     const subs = db.prepare('SELECT * FROM push_subscriptions WHERE donor_id = ?').all(donorId);
     if (subs.length === 0) {
-      return { attempted: 0, sent: 0, failed: 0 };
+      return { attempted: 0, sent: 0, failed: 0, errors: [] };
     }
 
     let sent = 0;
     let failed = 0;
+    const errors = [];
     const body = JSON.stringify(payload);
 
     for (const sub of subs) {
       try {
-        const keys = JSON.parse(sub.keys_json);
-        await webpush.sendNotification({ endpoint: sub.endpoint, keys }, body);
-        sent += 1;
+        if (sub.endpoint.startsWith('fcm://')) {
+          if (!fcmEnabled) {
+            failed += 1;
+            errors.push('FCM chưa được cấu hình FIREBASE_SERVICE_ACCOUNT_JSON trên server');
+            continue;
+          }
+          const fcmToken = sub.endpoint.slice(6);
+          await firebaseAdmin.messaging().send({
+            token: fcmToken,
+            notification: {
+              title: payload.title,
+              body: payload.body
+            },
+            android: {
+              priority: 'high',
+              notification: {
+                sound: 'default',
+                channelId: 'bloodbridge_emergency'
+              }
+            },
+            data: {
+              alertId: String(payload.alertId || ''),
+              url: String(payload.url || '/')
+            }
+          });
+          sent += 1;
+        } else {
+          const keys = JSON.parse(sub.keys_json);
+          await webpush.sendNotification({ endpoint: sub.endpoint, keys }, body);
+          sent += 1;
+        }
       } catch (err) {
         failed += 1;
-        if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+        const statusCode = err?.statusCode || 0;
+        const code = err?.code || '';
+        errors.push(`${code || `HTTP ${statusCode}`}: ${err?.body || err?.message || 'Push error'}`);
+        if (
+          statusCode === 401 ||
+          statusCode === 403 ||
+          statusCode === 404 ||
+          statusCode === 410 ||
+          code === 'messaging/registration-token-not-registered' ||
+          code === 'messaging/invalid-registration-token'
+        ) {
           db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
+          cloudSync.scheduleBackup();
         }
       }
     }
-    return { attempted: subs.length, sent, failed };
+    return { attempted: subs.length, sent, failed, errors };
   }
 
   // SSE stream
@@ -252,6 +311,7 @@ function createApp(options = {}) {
     res.json({
       ok: true,
       vapidPublicKey: vapidKeys.publicKey,
+      fcmEnabled,
       cooldownDays: COOLDOWN_DAYS,
       cloudPersistent: cloudSync.isEnabled(),
       cloudLastSavedAt: cloudSync.getLastSavedAt(),
@@ -751,6 +811,42 @@ function createApp(options = {}) {
         subscription.endpoint,
         JSON.stringify(subscription.keys),
         String(device_label || 'Thiết bị BloodBridge').slice(0, 100)
+      );
+
+      const updated = getEnrichedDonors().find((d) => d.id === donorId);
+      broadcastSse('donor_updated', { donor: updated });
+      res.json({ ok: true, donor: updated });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Register native Android FCM Token (Capacitor @capacitor/push-notifications)
+  app.post('/api/push/fcm-register', requireDonorOrAdmin, (req, res) => {
+    try {
+      const { donor_id, fcm_token, device_label } = req.body || {};
+      const donorId = req.user.role === 'donor' ? req.user.id : Number(donor_id);
+      const donor = db.prepare('SELECT id FROM donors WHERE id = ?').get(donorId);
+      if (!donor) {
+        return res.status(404).json({ error: 'Không tìm thấy hồ sơ người hiến' });
+      }
+      if (!fcm_token || typeof fcm_token !== 'string') {
+        return res.status(400).json({ error: 'FCM token không hợp lệ' });
+      }
+
+      const endpoint = `fcm://${fcm_token.trim()}`;
+      db.prepare(`
+        INSERT INTO push_subscriptions (donor_id, endpoint, keys_json, device_label)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(endpoint) DO UPDATE SET
+          donor_id = excluded.donor_id,
+          keys_json = excluded.keys_json,
+          device_label = excluded.device_label
+      `).run(
+        donorId,
+        endpoint,
+        JSON.stringify({ type: 'fcm', token: fcm_token.trim() }),
+        String(device_label || 'Android APK (FCM)').slice(0, 100)
       );
 
       const updated = getEnrichedDonors().find((d) => d.id === donorId);

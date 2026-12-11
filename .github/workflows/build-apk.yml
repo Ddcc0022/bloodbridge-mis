@@ -42,6 +42,17 @@ jobs:
             console.log("Configured Capacitor server.url =", url);
           '
 
+      - name: Restore google-services.json from GitHub Secret (if configured)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "Restored android/app/google-services.json from secret."
+          else
+            echo "No GOOGLE_SERVICES_JSON secret set; checking repo file."
+          fi
+
       - name: Sync Capacitor Android
         run: npx cap sync android
 

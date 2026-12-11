@@ -2191,6 +2191,74 @@ function getNativeNotifier() {
   return window.Capacitor?.Plugins?.LocalNotifications || null;
 }
 
+function getFcmPlugin() {
+  return window.Capacitor?.Plugins?.PushNotifications || null;
+}
+
+let fcmListenersBound = false;
+async function registerAndroidFcm(manual = false) {
+  const fcm = getFcmPlugin();
+  if (!fcm || state.role !== 'donor' || !state.donor) return false;
+
+  try {
+    const health = await api('/api/health');
+    if (!health.fcmEnabled) {
+      if (manual) {
+        showToast('Server chưa bật FIREBASE_SERVICE_ACCOUNT_JSON nên tạm dùng thông báo khi mở app.', 'ok');
+      }
+      return false;
+    }
+
+    if (!fcmListenersBound) {
+      fcmListenersBound = true;
+      await fcm.createChannel({
+        id: 'bloodbridge_emergency',
+        name: 'Cảnh báo Máu Khẩn cấp',
+        description: 'Thông báo kêu gọi hỗ trợ hiến máu khẩn cấp',
+        importance: 5,
+        visibility: 1,
+        sound: 'default',
+        vibration: true
+      }).catch(() => {});
+
+      fcm.addListener('registration', async (token) => {
+        if (state.role !== 'donor' || !state.donor || !token?.value) return;
+        await api('/api/push/fcm-register', {
+          method: 'POST',
+          body: JSON.stringify({
+            donor_id: state.donor.id,
+            fcm_token: token.value,
+            device_label: 'Android APK (FCM)'
+          })
+        }).catch(() => {});
+      });
+
+      fcm.addListener('pushNotificationReceived', (notif) => {
+        playAlertBeep();
+        navigator.vibrate?.([250, 100, 250]);
+        showToast(notif?.title || '🩸 Có lời kêu gọi hỗ trợ hiến máu mới!', 'err');
+        if (state.view === 'donor_alerts') navigate('donor_alerts');
+      });
+
+      fcm.addListener('pushNotificationActionPerformed', () => {
+        navigate('donor_alerts');
+      });
+    }
+
+    let perm = await fcm.checkPermissions();
+    if (perm.receive !== 'granted') {
+      perm = await fcm.requestPermissions();
+    }
+    if (perm.receive === 'granted') {
+      await fcm.register();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function markAlertNotified(alertId) {
   state.notifiedAlertIds.add(alertId);
   const arr = [...state.notifiedAlertIds].slice(-50);
@@ -2264,6 +2332,7 @@ function startDonorAutoGps() {
       }
     }).catch(() => {});
   }
+  registerAndroidFcm(false);
 
   state.gpsTimerId = setInterval(() => {
     syncDonorGps(false);
@@ -2290,13 +2359,21 @@ async function handleUpdateDonorGps() {
 }
 
 async function handleEnablePush() {
+  const fcm = getFcmPlugin();
   const ln = getNativeNotifier();
-  if (ln) {
+  if (fcm || ln) {
     try {
-      const perm = await ln.requestPermissions();
-      if (perm?.display === 'granted') {
-        state.nativePushEnabled = true;
-        localStorage.setItem('bb_native_push', '1');
+      const fcmOk = await registerAndroidFcm(true);
+      if (ln) {
+        const perm = await ln.requestPermissions();
+        if (perm?.display === 'granted') {
+          state.nativePushEnabled = true;
+          localStorage.setItem('bb_native_push', '1');
+        }
+      }
+      if (fcmOk) {
+        showToast('✅ Đã bật Thông báo FCM (nhận tin ngay cả khi đóng app)!', 'ok');
+      } else if (state.nativePushEnabled) {
         showToast('✅ Đã bật Thông báo Android thành công!', 'ok');
       } else {
         showToast('Bạn chưa cấp quyền Thông báo cho ứng dụng trong Cài đặt Android.', 'err');
@@ -2315,15 +2392,26 @@ async function handleEnablePush() {
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') return showToast('Bạn chưa cấp quyền Thông báo.', 'err');
     const reg = state.swRegistration || (await navigator.serviceWorker.ready);
-    let sub = await reg.pushManager.getSubscription();
-    if (!sub) {
-      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(state.vapidPublicKey) });
+    const existingSub = await reg.pushManager.getSubscription();
+    if (existingSub) {
+      await existingSub.unsubscribe().catch(() => {});
     }
+    if (!state.vapidPublicKey) {
+      await loadPublicHospitals();
+    }
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(state.vapidPublicKey)
+    });
     await api('/api/push/subscribe', {
       method: 'POST',
-      body: JSON.stringify({ donor_id: state.donor.id, subscription: sub.toJSON(), device_label: navigator.userAgent.includes('Mobile') ? 'Điện thoại' : 'Máy tính' })
+      body: JSON.stringify({
+        donor_id: state.donor.id,
+        subscription: sub.toJSON(),
+        device_label: navigator.userAgent.includes('Mobile') ? 'Điện thoại (Chrome PWA)' : 'Máy tính'
+      })
     });
-    showToast('Đã kích hoạt Thông báo Đẩy thành công!', 'ok');
+    showToast('✅ Đã kích hoạt Thông báo Đẩy thành công!', 'ok');
   } catch (err) {
     showToast(err.message, 'err');
   }
@@ -2341,8 +2429,12 @@ async function handleTestPush() {
       playAlertBeep();
       navigator.vibrate?.([200, 100, 200]);
       showToast('Đã gửi thông báo thử lên thanh trạng thái Android!', 'ok');
+    } else if (res.pushResult.sent > 0) {
+      showToast('✅ Đã gửi Web Push thành công tới trình duyệt/điện thoại!', 'ok');
+    } else if (res.pushResult.errors && res.pushResult.errors.length > 0) {
+      showToast(`Lỗi Web Push (${res.pushResult.errors[0]}) — hãy bấm "🔔 Bật Thông báo" lại một lần!`, 'err');
     } else {
-      showToast(res.pushResult.sent > 0 ? 'Đã gửi Push Notification thật tới thiết bị!' : 'Đã gửi tin thử trong ứng dụng.', 'ok');
+      showToast('Chưa có thiết bị Web Push được đăng ký — hãy bấm "🔔 Bật Thông báo" trước!', 'err');
     }
   } catch (err) {
     showToast(err.message, 'err');

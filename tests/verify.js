@@ -180,6 +180,16 @@ test('End-to-end role-based flow: donor register/login, admin QTV login, dispatc
   const okGeo = await fetch(`${baseUrl}/api/geocode/reverse?lat=10.7568&lng=106.6634`).then((r) => r.json());
   assert.ok(okGeo.district && okGeo.address_note);
 
+  // 8b. FCM Token registration endpoint stores fcm:// device subscription
+  const fcmReg = await fetch(`${baseUrl}/api/push/fcm-register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${donorToken}` },
+    body: JSON.stringify({ donor_id: newDonor.id, fcm_token: 'sample-fcm-device-token-123' })
+  });
+  assert.equal(fcmReg.status, 200);
+  const fcmData = await fcmReg.json();
+  assert.equal(fcmData.donor.push_enabled, true);
+
   // 9. Database Snapshot Backup & Restore preserves donor account & tokens across container rebuild
   const backupRes = await fetch(`${baseUrl}/api/admin/backup`, {
     headers: { Authorization: `Bearer ${adminToken}` }
